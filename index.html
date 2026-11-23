@@ -496,6 +496,28 @@
   .admin-table th { background:var(--ink); color:var(--cream); padding:0.6rem 1rem; text-align:left; font-size:0.72rem; letter-spacing:.06em; text-transform:uppercase; }
   .admin-table td { padding:0.65rem 1rem; border-bottom:1px solid var(--border); vertical-align:middle; }
   .admin-table tr:hover td { background:#faf7f2; }
+  /* Reportes totales: tabla en pantallas anchas; en el teléfono, una tarjeta por contrato */
+  .rt-tarjetas, .rt-orden { display:none; }
+  .rt-tabla th { white-space:normal; line-height:1.2; vertical-align:bottom; letter-spacing:0; }
+  #rep-totales-header { flex-wrap:wrap; row-gap:0.25rem; }
+  .rt-card { background:white; border:1px solid var(--border); border-radius:10px; padding:0.65rem 0.8rem; cursor:pointer; }
+  .rt-card.con-deuda { background:#fff8f0; }
+  .rt-top { display:flex; justify-content:space-between; align-items:center; gap:0.5rem; }
+  .rt-top b { font-size:0.92rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .rt-sub { font-size:0.74rem; color:#777; margin:2px 0 6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .rt-nums { display:grid; grid-template-columns:1fr auto; gap:0.5rem; align-items:end; }
+  .rt-nums .l { font-size:0.8rem; color:#555; display:flex; justify-content:space-between; gap:0.6rem; }
+  .rt-nums .l span:first-child { color:#999; }
+  .rt-saldo { text-align:right; }
+  .rt-saldo small { display:block; font-size:0.66rem; text-transform:uppercase; letter-spacing:0.05em; color:#999; }
+  .rt-saldo b { font-size:1.05rem; }
+  @media (max-width:640px) {
+    .rt-tabla { display:none; }
+    .rt-tarjetas { display:flex; flex-direction:column; gap:0.55rem; }
+    .rt-orden { display:flex; gap:0.4rem; margin-bottom:0.6rem; align-items:center; }
+    .rt-orden select { flex:1; }
+    #rep-totales-header { margin-left:0 !important; width:100%; display:grid !important; grid-template-columns:1fr 1fr; gap:0.2rem 1rem !important; }
+  }
 </style>
 <script src="https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
 <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
@@ -9755,6 +9777,14 @@ function sortReporteTotal(col) {
   renderReporteTotal();
 }
 
+function ordenarReporteTotalMovil(col) {
+  if (window._repTotSortCol !== col) sortReporteTotal(col);   // si es otra columna, arranca con su orden habitual
+}
+function invertirOrdenReporteTotal() {
+  window._repTotSortDir = (window._repTotSortDir || 'asc') === 'asc' ? 'desc' : 'asc';
+  renderReporteTotal();
+}
+
 function renderReporteTotal() {
   const deudaFiltro = document.getElementById('rep-deuda')?.value || '';
   const cont = document.getElementById('reporte-total-contenido');
@@ -9816,8 +9846,23 @@ function renderReporteTotal() {
       <span style="color:${totSaldo>0?'#e63946':'#2d6a4f'}">Saldo: <strong>${formatMoney(totSaldo)}</strong></span>`;
   }
 
+  const columnasOrden = [['contrato', 'Contrato'], ['propietario', 'Propietario'], ['inquilino', 'Inquilino'], ['facturado', 'Total facturado'], ['cobrado', 'Total cobrado'], ['saldo', 'Saldo pendiente'], ['estado', 'Estado']];
+  const tarjetas = rows.map(r => `<div class="rt-card ${r.saldoPendiente>0?'con-deuda':''}" onclick="openContrato(${r.c.id})">
+      <div class="rt-top"><b>${r.c.titulo||r.c.hoja}</b><span class="badge ${r.est==='vigente'?'badge-green':r.est==='rescindido'?'badge-red':'badge-gray'}">${r.est}</span></div>
+      <div class="rt-sub">${r.c.locador||'—'} · ${r.c.locatario||'—'}</div>
+      <div class="rt-nums">
+        <div><div class="l"><span>Facturado</span><span>${formatMoney(r.totalFacturado)}</span></div><div class="l"><span>Cobrado</span><span>${formatMoney(r.totalCobrado)}</span></div></div>
+        <div class="rt-saldo"><small>Saldo</small><b style="color:${r.saldoPendiente>0?'#e63946':'#2d6a4f'}">${r.saldoPendiente>0?formatMoney(r.saldoPendiente):'✓ Al día'}</b></div>
+      </div>
+    </div>`).join('');
+
   cont.innerHTML = `
-    <div style="overflow-x:auto">
+    <div class="rt-orden">
+      <select class="filter-select" onchange="ordenarReporteTotalMovil(this.value)">${columnasOrden.map(([v, t]) => `<option value="${v}" ${v===sortCol?'selected':''}>Ordenar por: ${t}</option>`).join('')}</select>
+      <button class="btn btn-secondary" onclick="invertirOrdenReporteTotal()" title="Invertir el orden">${sortDir==='asc'?'▲':'▼'}</button>
+    </div>
+    <div class="rt-tarjetas">${tarjetas}</div>
+    <div class="rt-tabla" style="overflow-x:auto">
       <table style="width:100%;min-width:800px;border-collapse:collapse;font-size:0.82rem;table-layout:fixed">
         <colgroup>
           <col style="width:18%"><col style="width:18%"><col style="width:18%">
