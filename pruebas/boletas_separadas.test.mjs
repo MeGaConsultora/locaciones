@@ -148,7 +148,9 @@ test('importar: sin los datos del PDF no se adjunta nada', async () => {
 });
 
 // ---------- Portal del inquilino ----------
-test('portal inquilino: solo se enlaza el archivo si es una boleta propia (boletas/…)', () => {
+// El portal vive en otro repo (inquilinos-repo, al lado de este en la PC). En GitHub solo se baja este repo: ahí se saltea.
+const skipInq = fs.existsSync(path.join(RAIZ, '..', 'inquilinos-repo', 'index.html')) ? false : 'el repo inquilinos-repo no está al lado (solo corre en la PC de trabajo)';
+test('portal inquilino: solo se enlaza el archivo si es una boleta propia (boletas/…)', { skip: skipInq }, () => {
   const { boletaEsArchivoPropio } = cargar('../inquilinos-repo/index.html', ['boletaEsArchivoPropio'], {});
   assert.equal(boletaEsArchivoPropio('boletas/10/agua_1.pdf'), true);
   assert.equal(boletaEsArchivoPropio('agua/2026-10/1700_agua.pdf'), false);
@@ -156,7 +158,7 @@ test('portal inquilino: solo se enlaza el archivo si es una boleta propia (bolet
   assert.equal(boletaEsArchivoPropio(null), false);
 });
 
-test('portal inquilino: el botón Descargar solo trae enlace directo cuando el archivo es propio', () => {
+test('portal inquilino: el botón Descargar solo trae enlace directo cuando el archivo es propio', { skip: skipInq }, () => {
   const src = fs.readFileSync(path.join(RAIZ, '..', 'inquilinos-repo', 'index.html'), 'utf8');
   assert.match(src, /\$\{propio \? `href="\$\{signedUrl\}" ` : ''\}download/);       // sin href si no es propio
   assert.match(src, /const propio = boletaEsArchivoPropio\(pdfRec\.pdf_path\);/);      // "propio" sale del nombre del archivo, no es fijo
