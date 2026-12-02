@@ -8546,6 +8546,11 @@ function obtenerChecksCobroGP() {
   document.querySelectorAll('[id^="cobro-chk-extra-"]').forEach(el => {
     chk['extra-' + el.id.replace('cobro-chk-extra-', '')] = el.checked;
   });
+  // Honorarios: si están tildados en "Ingresar Pago", el Detalle de deuda los suma
+  // con el importe que figura ahí (editable), igual que el "Total a cobrar".
+  const honEl = document.getElementById('cobro-chk-honorarios');
+  chk.honorarios = !!honEl?.checked;
+  chk.honorariosMonto = honEl ? (parseFloat(document.getElementById('val-honorarios')?.value || honEl.value) || 0) : 0;
   return chk;
 }
 
@@ -8604,7 +8609,11 @@ async function verDetalleDeuda(hoja, contratoId, mesKey, conIntereses = false, f
 
   const totalItems = items.reduce((s,i) => s + (i.monto||0), 0);
   const yaAbonado = p.pagado_importe || (p.total||0) - (p.saldo||0);
-  const saldo = Math.max(0, totalItems - yaAbonado);
+  // Honorarios tildados en "Ingresar Pago": se muestran como una línea más y suman al saldo
+  // (lo abonado del mes, "Ya abonado", no incluye honorarios: se cobran aparte, por cuota).
+  // Antes solo figuraban en una nota al pie, "no incluido en el saldo", aunque estuvieran tildados.
+  const honorariosIncluidos = (itemsChecked && itemsChecked.honorarios === true) ? Math.max(0, redondear2(itemsChecked.honorariosMonto || 0)) : 0;
+  const saldo = redondear2(Math.max(0, totalItems - yaAbonado) + honorariosIncluidos);
   const mesLabel = new Date(mes+'T12:00:00').toLocaleString('es-AR',{month:'long',year:'numeric'});
   const inquilinos = DB_CONTRATO_PERSONAS.filter(cp=>parseInt(cp.contrato_id)===contratoId&&cp.rol==='inquilino')
     .map(cp=>DB_PERSONAS?.find(x=>x.id===cp.persona_id)||DB.contratos.find(x=>x.id===contratoId))
@@ -8652,9 +8661,12 @@ async function verDetalleDeuda(hoja, contratoId, mesKey, conIntereses = false, f
   <table>
     ${items.map(i=>`<tr><td>${i.label}</td><td>${formatMoney(i.monto)}</td></tr>`).join('')}
     ${yaAbonado>0?`<tr class="pagado-row"><td>Ya abonado</td><td>− ${formatMoney(yaAbonado)}</td></tr>`:''}
+    ${honorariosIncluidos>0?`<tr><td>Honorarios</td><td>${formatMoney(honorariosIncluidos)}</td></tr>`:''}
     <tr class="saldo-row"><td>SALDO PENDIENTE</td><td>${formatMoney(saldo)}</td></tr>
   </table>
-  ${saldoHonorariosD > 0 ? `<div class="honorarios-note">📌 Honorarios pendientes: <strong>${formatMoney(saldoHonorariosD)}</strong> (no incluido en el saldo)</div>` : ''}
+  ${honorariosIncluidos > 0
+    ? ((saldoHonorariosD - honorariosIncluidos) > 0.004 ? `<div class="honorarios-note">📌 Honorarios pendientes después de este pago: <strong>${formatMoney(redondear2(saldoHonorariosD - honorariosIncluidos))}</strong></div>` : '')
+    : (saldoHonorariosD > 0 ? `<div class="honorarios-note">📌 Honorarios pendientes: <strong>${formatMoney(saldoHonorariosD)}</strong> (no incluido en el saldo)</div>` : '')}
   <div class="no-print" style="margin-top:20px;text-align:center;display:flex;gap:12px;justify-content:center">
     <button onclick="window.print()" style="background:#2d6a4f;color:white;border:none;padding:10px 24px;border-radius:6px;font-size:14px;cursor:pointer">🖨 Imprimir / Guardar PDF</button>
     <button onclick="window.close()" style="background:#eee;color:#333;border:none;padding:10px 24px;border-radius:6px;font-size:14px;cursor:pointer">Cerrar</button>
