@@ -56,6 +56,52 @@ test('recuperación: si Supabase rechaza el pedido, se muestra el error y NO el 
   assert.equal(t.msg.className, 'login-msg error');
 });
 
+// ---------- mensajes en español cuando Supabase rechaza la clave nueva ----------
+// Reglas del servidor (comprobadas el 4/12/2026): mínimo 6 caracteres y que no sea una clave filtrada / muy común.
+test('clave nueva: los rechazos de Supabase se muestran en español', { skip }, () => {
+  const { mensajeErrorClave: m } = fn(['mensajeErrorClave']);
+  const pwned = { error_code: 'weak_password', msg: 'Password is known to be weak and easy to guess, please choose a different one.', weak_password: { reasons: ['pwned'] } };
+  assert.match(m(422, pwned), /muy común o ya apareció en filtraciones/);
+  assert.doesNotMatch(m(422, pwned), /Password/);                                       // nunca el texto en inglés
+  assert.match(m(422, { error_code: 'weak_password', weak_password: { reasons: ['length'] } }), /al menos 6 caracteres/);
+  const ambos = m(422, { error_code: 'weak_password', weak_password: { reasons: ['length', 'pwned'] } });
+  assert.match(ambos, /al menos 6 caracteres/); assert.match(ambos, /muy común/);
+  assert.match(m(422, { error_code: 'weak_password' }), /no cumple los requisitos/);    // motivo desconocido
+  assert.match(m(422, { error_code: 'same_password' }), /distinta a la anterior/);
+  assert.match(m(429, {}), /Demasiados intentos/);
+  assert.match(m(401, {}), /link venció o ya se usó/);
+  assert.match(m(403, { error_code: 'bad_jwt' }), /link venció o ya se usó/);
+  assert.match(m(500, {}), /error 500/);
+});
+
+const rechazo = (status, cuerpo) => ({ ok: false, status, json: async () => cuerpo });
+const CLAVE_COMUN = { error_code: 'weak_password', msg: 'Password is known to be weak and easy to guess, please choose a different one.', weak_password: { reasons: ['pwned'] } };
+
+test('clave nueva por el link de recuperación: si es muy común, el aviso sale en español', { skip }, async () => {
+  const campos = { 'nueva-pass': { value: 'abcdef' }, 'nueva-pass-confirm': { value: 'abcdef' }, 'nueva-pass-msg': { textContent: '', className: '' } };
+  const { guardarNuevaContrasena } = fn(['mensajeErrorClave', 'guardarNuevaContrasena'], {
+    SB_URL: 'https://x.supabase.co', SB_KEY: 'k', document: { getElementById: id => campos[id] || null },
+    fetch: async () => rechazo(422, CLAVE_COMUN), setTimeout: () => 0,
+  });
+  const log = console.error; console.error = () => {};
+  try { await guardarNuevaContrasena('token'); } finally { console.error = log; }
+  const m = campos['nueva-pass-msg'];
+  assert.match(m.textContent, /muy común o ya apareció en filtraciones/);
+  assert.doesNotMatch(m.textContent, /Password is known/);
+  assert.equal(m.className, 'login-msg error');
+});
+
+test('cambio de la clave temporal: si es muy común, el aviso sale en español', { skip }, async () => {
+  const campos = { 'nueva-pass': { value: 'abcdef' }, 'confirmar-pass': { value: 'abcdef' }, 'cambio-pass-msg': { textContent: '', style: {} } };
+  const { confirmarCambioContrasena } = fn(['mensajeErrorClave', 'confirmarCambioContrasena'], {
+    SB_URL: 'https://x.supabase.co', SB_KEY: 'k', document: { getElementById: id => campos[id] || null },
+    fetch: async () => rechazo(422, CLAVE_COMUN), setTimeout: () => 0,
+  });
+  await confirmarCambioContrasena('token', 'uid');
+  assert.match(campos['cambio-pass-msg'].textContent, /muy común o ya apareció en filtraciones/);
+  assert.doesNotMatch(campos['cambio-pass-msg'].textContent, /Password is known/);
+});
+
 // ---------- guardar la clave en el navegador ----------
 function documentoFalso() {
   const hijos = [];
