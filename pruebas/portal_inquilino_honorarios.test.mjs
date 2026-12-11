@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { cargar, RAIZ } from './helpers.mjs';
 
 const aqui = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const carpeta = ['inquilinos', 'inquilinos-repo'].find(c => fs.existsSync(path.join(aqui, '..', c, 'index.html')));
+const carpeta = ['inquilinos-repo', 'inquilinos'].find(c => fs.existsSync(path.join(aqui, '..', c, 'index.html')));
 const skipPortal = carpeta ? false : 'el repo del portal de inquilinos no está al lado (solo corre en la PC de trabajo)';
 const fn = nombres => cargar(`../${carpeta}/index.html`, nombres, {});
 

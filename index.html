@@ -15752,7 +15752,15 @@ async function recargarDatosEPE() {
       `servicio=eq.epe&select=id,pago_id,pdf_path,suministro_id,importe_extraido,importe_2do_vencimiento&order=id.asc`
     ).catch(() => []);
 
-    const pdfsDelMes = pdfs.filter(r => r.pdf_path && r.pdf_path.includes(`epe/${mesKey}/`));
+    // El mes se toma del PAGO al que pertenece la boleta. Antes se buscaba "epe/<mes>/" en la ruta del archivo, pero
+    // desde el 13/11/2026 cada boleta vive en "boletas/<pago>/…" (privacidad) y la ruta ya no trae el mes.
+    // Se conserva el criterio viejo por si quedara alguna fila con la ruta original.
+    const pdfsDelMes = pdfs.filter(r => {
+      if (!r.pdf_path) return false;
+      if (r.pdf_path.includes(`epe/${mesKey}/`)) return true;
+      const pagoDelPdf = DB.pagos?.find(p => p.id === r.pago_id);
+      return !!(pagoDelPdf && String(pagoDelPdf.mes || '').startsWith(mesKey));
+    });
 
     if (!pdfsDelMes.length) {
       wrap.innerHTML = `
