@@ -19101,63 +19101,190 @@ function abrirNuevoInmuebleDesdeContrato() {
   _abrirFormularioInmueble(null);
 }
 
-async function exportarBackup() {
-  document.getElementById('informes-menu').style.display = 'none';
-  toast('Preparando backup... puede tardar unos segundos ⏳');
-  try {
-    const tablas = [
-      'contratos','pagos','pagos_extras','pagos_suministros',
-      'contrato_suministros','personas','inmuebles','pagos_pdf',
-      'pagos_gastos_inicio','contrato_honorarios'
-    ];
-    const backup = { fecha: new Date().toISOString(), tablas: {}, schema: {} };
-    // Obtener schema de cada tabla via information_schema
+// ===================================================================
+// Copia de seguridad manual (Mantenimiento → Exportar backup). Mismo armado que el de GScom.
+// Genera un ZIP en el navegador: LEEME.txt · datos.json (todas las tablas, tal como están en la base) ·
+// MeGa.xlsx (lo mismo, una hoja por tabla) · archivos/ (contratos, comprobantes y, si se pide, boletas).
+// Solo LEE. Al crear una tabla nueva en la base, agregarla en tablasBackup().
+// Afuera a propósito: push_subscriptions y push_recordatorios_enviados (avisos al celular, se vuelven a activar),
+// epe_import_temp (temporal) y usuarios.temp_password (contraseñas temporales).
+// ===================================================================
+
+// [tabla, nombre de la hoja de Excel (máx. 31), opcional (si la base no la tiene, se sigue igual)]
+function tablasBackup() {
+  return [
+    ['contratos', 'Contratos'], ['contrato_personas', 'Partes del contrato'], ['contrato_suministros', 'Suministros por contrato'],
+    ['contrato_notas', 'Notas de contratos'], ['personas', 'Personas'], ['inmuebles', 'Inmuebles'],
+    ['pagos', 'Pagos'], ['pagos_suministros', 'Servicios por pago'], ['pagos_extras', 'Extras'], ['pagos_pdf', 'Boletas adjuntas'],
+    ['movimientos_pagos', 'Movimientos de cobros'], ['gastos_inicio_cuotas', 'Honorarios y gastos inicio'],
+    ['recibos_propietario_emitidos', 'Recibos a propietarios'],
+    ['caja_cuentas', 'Caja - cuentas'], ['caja_titulares', 'Caja - titulares'], ['caja_movimientos', 'Caja - movimientos'],
+    ['consorcios', 'Consorcios'], ['consorcio_contratos', 'Consorcio - contratos'], ['consorcio_gastos', 'Consorcio - gastos'], ['consorcio_pagos', 'Consorcio - pagos'],
+    ['noticias_portal', 'Noticias del portal'], ['usuarios', 'Usuarios'], ['auditoria', 'Auditoría'],
+    ['contrato_honorarios', 'Honorarios (viejo)', true], ['pagos_gastos_inicio', 'Gastos inicio (viejo)', true],
+  ];
+}
+
+// Todas las filas de una tabla, de a 1000 (el servidor no devuelve más por consulta). Se ordena por id para que las
+// tandas no repitan ni salteen filas; si la tabla no tiene "id", se pide sin orden.
+async function filasBackup(tabla) {
+  const todas = [];
+  let orden = '&order=id.asc', desde = 0;
+  while (true) {
+    let tanda;
     try {
-      const cols = await sbGet('information_schema/columns',
-        'select=table_name,column_name,data_type,is_nullable,column_default&table_schema=eq.public&order=table_name.asc,ordinal_position.asc&limit=2000'
-      ).catch(() => []);
-      cols.forEach(col => {
-        if (!backup.schema[col.table_name]) backup.schema[col.table_name] = [];
-        backup.schema[col.table_name].push({
-          column: col.column_name,
-          type: col.data_type,
-          nullable: col.is_nullable === 'YES',
-          default: col.column_default
-        });
-      });
-    } catch(e) {}
-    for (const tabla of tablas) {
-      try {
-        let rows = [];
-        let offset = 0;
-        const limit = 1000;
-        while (true) {
-          const batch = await sbGet(tabla, `select=*&limit=${limit}&offset=${offset}`);
-          rows = rows.concat(batch);
-          if (batch.length < limit) break;
-          offset += limit;
-        }
-        backup.tablas[tabla] = rows;
-      } catch(e) {
-        backup.tablas[tabla] = { error: e.message };
-      }
+      const r = await sbFetch(`${SB_URL}/rest/v1/${tabla}?select=*${orden}&limit=1000&offset=${desde}`, { headers: { 'Prefer': 'count=none' } });
+      tanda = await r.json();
+    } catch (e) {
+      if (orden && /42703/.test(e.message)) { orden = ''; continue; }
+      throw e;
     }
-    // Descargar como JSON
-    const json = JSON.stringify(backup, null, 2);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
+    todas.push(...tanda);
+    if (tanda.length < 1000) return todas;
+    desde += 1000;
+  }
+}
+
+// Archivos de Supabase Storage que mencionan los datos. Se guardan como archivos/<bucket>/<ruta>.
+function archivosBackup(tablas, { documentos, boletas }) {
+  const lista = new Map();
+  const agregar = (bucket, ruta) => {
+    if (typeof ruta !== 'string' || !ruta || ruta.includes('..')) return;
+    const destino = `archivos/${bucket}/${ruta}`;
+    lista.set(destino, { destino, bucket, ruta });
+  };
+  if (documentos) {
+    (tablas.contratos || []).forEach(c => agregar('contratos-archivos', c.archivo_contrato_path));
+    (tablas.pagos_extras || []).forEach(e => agregar('contratos-archivos', e.archivo_path));
+  }
+  if (boletas) (tablas.pagos_pdf || []).forEach(p => agregar('servicios', p.pdf_path));
+  return [...lista.values()];
+}
+
+async function cargarFflate() { return import('https://cdn.jsdelivr.net/npm/fflate@0.8.2/+esm'); }
+
+async function armarBackup(opciones, avisar) {
+  const { documentos = true, boletas = false } = opciones || {};
+  avisar = avisar || (() => {});
+  avisar('Preparando…');
+  let fflate;
+  try { fflate = await cargarFflate(); }
+  catch { throw new Error('No se pudo preparar el backup. Revisá la conexión a internet y probá de nuevo.'); }
+
+  const fecha = new Date(), tablas = {}, lista = tablasBackup(), noEstan = [];
+  for (const [i, [tabla, nombre, opcional]] of lista.entries()) {
+    avisar(`Datos: ${nombre} (${i + 1} de ${lista.length})…`);
+    try { tablas[tabla] = await filasBackup(tabla); }
+    catch (e) {
+      if (opcional && /PGRST205|42P01/.test(e.message)) { noEstan.push(tabla); continue; }
+      throw new Error(`No se hizo el backup: falló "${nombre}" (${e.message})`);
+    }
+  }
+  // Sin permiso la base no da error: devuelve vacío. Un backup vacío que parece bueno es peor que ninguno.
+  if (!(tablas.contratos || []).length) throw new Error('No se hizo el backup: la base no devolvió los datos. Volvé a iniciar sesión y probá de nuevo.');
+  tablas.usuarios = (tablas.usuarios || []).map(({ temp_password, ...resto }) => resto);
+
+  const zip = {}, faltan = [];
+  const archivos = archivosBackup(tablas, { documentos, boletas });
+  let hechos = 0, proximo = 0;
+  const bajar = async () => {
+    while (proximo < archivos.length) {
+      const a = archivos[proximo++];
+      try {
+        const ruta = a.ruta.split('/').map(encodeURIComponent).join('/');
+        const r = await fetchStorage(`${SB_URL}/storage/v1/object/authenticated/${a.bucket}/${ruta}`, { headers: {} });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        zip[a.destino] = [new Uint8Array(await r.arrayBuffer()), { level: 0 }];
+      } catch (e) { console.error(a.destino, e); faltan.push(a.destino); }
+      avisar(`Archivos: ${++hechos} de ${archivos.length}…`);
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, bajar));
+
+  avisar('Armando el archivo…');
+  await new Promise(r => setTimeout(r, 30));   // deja que se vea el aviso antes del trabajo pesado
+  const hojas = lista.filter(([t]) => tablas[t]);
+  const celda = v => v == null ? null : typeof v === 'object' ? JSON.stringify(v).slice(0, 32767) : typeof v === 'string' ? v.slice(0, 32767) : v;
+  const libro = XLSX.utils.book_new();
+  for (const [tabla, nombre] of hojas) {
+    const filas = tablas[tabla], cols = [...new Set(filas.flatMap(f => Object.keys(f)))];
+    XLSX.utils.book_append_sheet(libro, XLSX.utils.aoa_to_sheet([cols.length ? cols : ['(sin datos)'], ...filas.map(f => cols.map(c => celda(f[c])))]), nombre);
+  }
+  const registros = hojas.reduce((s, [t]) => s + tablas[t].length, 0);
+  zip['MeGa.xlsx'] = [new Uint8Array(XLSX.write(libro, { type: 'array', bookType: 'xlsx', compression: true })), { level: 0 }];
+  zip['datos.json'] = fflate.strToU8(JSON.stringify({ app: 'MeGa Locaciones', formato: 1, generado: fecha.toISOString(), tablas }));
+  zip['LEEME.txt'] = fflate.strToU8('﻿' + [
+    `Backup de MeGa Locaciones - ${fecha.toLocaleString('es-AR')}`, '',
+    'MeGa.xlsx    Todos los datos, una hoja por tema. Para consultarlos con Excel.',
+    'datos.json   Los mismos datos, completos y tal como están en la base. Es el que sirve para restaurar.',
+    documentos ? 'archivos/contratos-archivos/   Contratos escaneados y comprobantes de extras.' : 'Los contratos escaneados y comprobantes NO están: se eligió hacer el backup sin ellos.',
+    boletas ? 'archivos/servicios/            Boletas de servicios.' : 'Las boletas de servicios NO están: se eligió hacer el backup sin ellas.', '',
+    'No incluye las contraseñas de los usuarios.',
+    'Tiene datos personales y de cuentas de clientes: guardalo en un lugar seguro.', '',
+    ...(faltan.length ? ['ATENCIÓN: no se pudieron bajar estos archivos:', ...faltan.map(f => '  ' + f), ''] : []),
+    'Registros por tema:', ...hojas.map(([t, n]) => `  ${n}: ${tablas[t].length}`),
+    ...(noEstan.length ? ['', 'Tablas que la base ya no tiene: ' + noEstan.join(', ')] : []),
+  ].join('\r\n'));
+  const bytes = await new Promise((ok, mal) => fflate.zip(zip, (e, d) => e ? mal(e) : ok(d)));
+  const dos = n => String(n).padStart(2, '0');
+  return {
+    blob: new Blob([bytes], { type: 'application/zip' }), registros, archivos: archivos.length - faltan.length, faltan,
+    nombre: `MeGa backup ${fecha.getFullYear()}-${dos(fecha.getMonth() + 1)}-${dos(fecha.getDate())} ${dos(fecha.getHours())}${dos(fecha.getMinutes())}.zip`,
+  };
+}
+
+function exportarBackup() {
+  const menu = document.getElementById('mantenimiento-menu');
+  if (menu) menu.style.display = 'none';
+  let ultimo = null;
+  try { ultimo = JSON.parse(localStorage.getItem('mega_ultimo_backup') || 'null'); } catch (e) {}
+  const dias = ultimo ? Math.floor((Date.now() - new Date(ultimo)) / 86400000) : 0;
+  document.getElementById('modal-title').textContent = '💾 Exportar backup';
+  document.getElementById('modal-subtitle').textContent = '';
+  document.getElementById('modal-overlay').dataset.contratoId = '';
+  document.getElementById('modal-body').innerHTML = `
+    <p style="font-size:0.88rem;line-height:1.55;margin-bottom:1rem">Descarga un archivo <strong>.zip</strong> con todos los datos, para Excel y para restaurar. No modifica nada.</p>
+    <label style="display:flex;gap:8px;align-items:center;margin-bottom:0.6rem;font-size:0.88rem"><input type="checkbox" id="bk-documentos" checked> Incluir contratos escaneados y comprobantes</label>
+    <label style="display:flex;gap:8px;align-items:center;margin-bottom:1rem;font-size:0.88rem"><input type="checkbox" id="bk-boletas"> Incluir boletas de servicios (pesa mucho más y tarda varios minutos)</label>
+    <div id="bk-estado" role="status" style="font-size:0.85rem;color:#666;min-height:1.4em">${window._backupEnCurso || ''}</div>
+    <p style="font-size:0.78rem;color:#888">${ultimo ? `Último backup desde esta computadora: ${new Date(ultimo).toLocaleString('es-AR')}${dias ? ` (hace ${dias} día${dias > 1 ? 's' : ''})` : ''}` : 'Todavía no se hizo ningún backup desde esta computadora.'}</p>
+    <div class="form-actions" style="margin-top:1rem">
+      <button class="btn btn-secondary" onclick="closeModal()">Cerrar</button>
+      <button class="btn btn-green" id="bk-exportar" onclick="ejecutarBackup()">Exportar backup</button>
+    </div>`;
+  document.getElementById('modal-overlay').classList.add('open');
+}
+
+async function ejecutarBackup() {
+  if (window._backupEnCurso) return;
+  const opciones = {
+    documentos: !!document.getElementById('bk-documentos')?.checked,
+    boletas: !!document.getElementById('bk-boletas')?.checked
+  };
+  const avisar = t => {
+    window._backupEnCurso = t;
+    const el = document.getElementById('bk-estado');
+    if (el) el.textContent = t;
+  };
+  avisar('Preparando…');
+  try {
+    const b = await armarBackup(opciones, avisar);
+    const url = URL.createObjectURL(b.blob);
     const a = document.createElement('a');
-    const fecha = new Date().toISOString().substring(0,10);
     a.href = url;
-    a.download = `MeGa_backup_${fecha}.json`;
+    a.download = b.nombre;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    const total = Object.values(backup.tablas).reduce((s,t) => s + (Array.isArray(t) ? t.length : 0), 0);
-    toast(`Backup descargado ✓ — ${total.toLocaleString()} registros`, 'success');
-  } catch(e) {
-    toast('Error al generar backup: ' + e.message, 'error');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    try { localStorage.setItem('mega_ultimo_backup', JSON.stringify(new Date().toISOString())); } catch (e) {}
+    avisar(`Listo: ${b.nombre} (${b.registros.toLocaleString('es-AR')} registros, ${b.archivos} archivos)` + (b.faltan.length ? `. ATENCIÓN: ${b.faltan.length} archivos no se pudieron bajar (ver LEEME.txt).` : '.'));
+    toast('Backup descargado ✓', 'success');
+  } catch (e) {
+    avisar(e.message);
+    toast(e.message, 'error');
+  } finally {
+    window._backupEnCurso = '';
   }
 }
 </script>

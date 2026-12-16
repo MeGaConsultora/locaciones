@@ -205,6 +205,13 @@ Pendiente conocido: los archivos viejos en `servicios/` fuera de `boletas/` qued
 
 ---
 
+## PARTE 6M — COPIAS DE SEGURIDAD (dic 2026)
+- **Automática:** repo privado `MeGaConsultora/backups-locaciones`, todos los días (`pg_dump` del esquema `public`, guardado 30 días como artifact). GScom tiene el igual en `backups-gscom`. NO incluye los archivos de Storage (contratos escaneados, comprobantes, boletas) ni los usuarios de inicio de sesión.
+- **Manual:** Mantenimiento → Exportar backup. ZIP (mismo armado que GScom) con `datos.json`, `MeGa.xlsx`, `LEEME.txt` y `archivos/<bucket>/<ruta>` (contratos y comprobantes; boletas solo si se marca). Es la única copia de los archivos. No incluye `usuarios.temp_password` ni las suscripciones push.
+- **Al crear una tabla nueva:** agregarla en `tablasBackup()` de `index.html`. Pruebas: `pruebas/backup.test.mjs`.
+
+---
+
 ## PARTE 7 — PENDIENTES / TEMAS ABIERTOS
 - DECIDIDO (oct 2026): la regla del total de un mes vive en DOS lugares (calcularTotal en index.html y total_calculado_pago en SQL) a propósito; las pruebas (saldos_sql.test.mjs) avisan si divergen. Pasar a una sola regla (que la pantalla lea el valor de la base) queda como opción SOLO si la regla empieza a cambiar seguido o reaparecen desfases.
 - Ambiente de prueba (staging): herramienta lista en herramientas/, sin usar; ver PARTE 6B.
