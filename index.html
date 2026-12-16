@@ -19306,7 +19306,7 @@ function exportarBackup() {
   document.getElementById('modal-overlay').dataset.contratoId = '';
   document.getElementById('modal-body').innerHTML = `
     <p style="font-size:0.88rem;line-height:1.55;margin-bottom:1rem">Descarga un archivo <strong>.zip</strong> con todos los datos, para Excel y para restaurar. No modifica nada.</p>
-    <label style="display:flex;gap:8px;align-items:center;margin-bottom:0.6rem;font-size:0.88rem"><input type="checkbox" id="bk-documentos" checked> Incluir contratos escaneados y comprobantes</label>
+    <label style="display:flex;gap:8px;align-items:center;margin-bottom:0.6rem;font-size:0.88rem"><input type="checkbox" id="bk-documentos"> Incluir contratos escaneados y comprobantes de extras</label>
     <label style="display:flex;gap:8px;align-items:center;margin-bottom:1rem;font-size:0.88rem"><input type="checkbox" id="bk-boletas"> Incluir boletas de servicios (pesa mucho más y tarda varios minutos)</label>
     <div id="bk-estado" role="status" style="font-size:0.85rem;color:#666;min-height:1.4em">${window._backupEnCurso || ''}</div>
     <p style="font-size:0.78rem;color:#888">${ultimo ? `Último backup desde esta computadora: ${new Date(ultimo).toLocaleString('es-AR')}${dias ? ` (hace ${dias} día${dias > 1 ? 's' : ''})` : ''}` : 'Todavía no se hizo ningún backup desde esta computadora.'}</p>

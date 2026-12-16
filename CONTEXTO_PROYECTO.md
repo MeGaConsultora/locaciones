@@ -207,7 +207,7 @@ Pendiente conocido: los archivos viejos en `servicios/` fuera de `boletas/` qued
 
 ## PARTE 6M — COPIAS DE SEGURIDAD (dic 2026)
 - **Automática:** repo privado `MeGaConsultora/backups-locaciones`, todos los días (`pg_dump` del esquema `public`, guardado 30 días como artifact). GScom tiene el igual en `backups-gscom`. NO incluye los archivos de Storage (contratos escaneados, comprobantes, boletas) ni los usuarios de inicio de sesión.
-- **Manual:** Mantenimiento → Exportar backup. ZIP (mismo armado que GScom) con `datos.json`, `MeGa.xlsx`, `LEEME.txt` y `archivos/<bucket>/<ruta>` (contratos y comprobantes; boletas solo si se marca). Es la única copia de los archivos. No incluye `usuarios.temp_password` ni las suscripciones push.
+- **Manual:** Mantenimiento → Exportar backup. ZIP (mismo armado que GScom) con `datos.json`, `MeGa.xlsx`, `LEEME.txt` y `archivos/<bucket>/<ruta>` (contratos/comprobantes y boletas solo si se marcan; vienen destildados). Es la única copia de los archivos. No incluye `usuarios.temp_password` ni las suscripciones push.
 - **Al crear una tabla nueva:** agregarla en `tablasBackup()` de `index.html`. Pruebas: `pruebas/backup.test.mjs`.
 
 ---
