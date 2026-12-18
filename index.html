@@ -15810,8 +15810,11 @@ async function recargarDatosEPE() {
 
   try {
     // Obtener PDFs EPE del mes desde pagos_pdf (el bot ya guardó importe_extraido)
-    const pdfs = await sbGet('pagos_pdf',
-      `servicio=eq.epe&select=id,pago_id,pdf_path,suministro_id,importe_extraido,importe_2do_vencimiento&order=id.asc`
+    // Se pagina con sbGetAll: el servidor devuelve como máximo 1000 filas por pedido y las boletas de EPE ya pasan de 1000
+    // (1130 en dic 2026). Con un pedido común quedaban afuera las MÁS NUEVAS (las de mayor id): el importador mostraba 13
+    // boletas de las 143 de enero de 2027.
+    const pdfs = await sbGetAll('pagos_pdf',
+      `servicio=eq.epe&select=id,pago_id,pdf_path,suministro_id,importe_extraido,importe_2do_vencimiento`
     ).catch(() => []);
 
     // El mes se toma del PAGO al que pertenece la boleta. Antes se buscaba "epe/<mes>/" en la ruta del archivo, pero
@@ -15843,8 +15846,8 @@ async function recargarDatosEPE() {
     const pagoIds = [...new Set(pdfsDelMes.map(r => r.pago_id).filter(Boolean))];
     let psSuministros = [];
     if (pagoIds.length) {
-      psSuministros = await sbGet('pagos_suministros',
-        `pago_id=in.(${pagoIds.join(',')})&select=pago_id,suministro_id,importe,importe_propietario`
+      psSuministros = await sbGetAll('pagos_suministros',
+        `pago_id=in.(${pagoIds.join(',')})&select=id,pago_id,suministro_id,importe,importe_propietario`
       ).catch(() => []);
     }
 
