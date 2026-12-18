@@ -1583,9 +1583,24 @@ async function sbFetch(url, opts = {}) {
   return r;
 }
 
+// El servidor devuelve como máximo 1000 filas por pedido y NO avisa cuando corta: las filas de más (según el orden)
+// simplemente no llegan. Red de seguridad: si una lectura común devuelve justo 1000 filas, casi seguro que se cortó;
+// se deja en el registro y se avisa en pantalla (una vez por tabla) para que se corrija con sbGetAll en vez de seguir
+// mostrando datos incompletos sin que nadie se entere (caso real: Importar EPE mostraba 13 de 143 boletas).
+const TOPE_FILAS_SERVIDOR = 1000;
+const _topesYaAvisados = new Set();
+function avisarPosibleTope(table, params) {
+  console.warn(`sbGet('${table}'): devolvió ${TOPE_FILAS_SERVIDOR} filas (el tope del servidor); puede haber más sin traer. Pedido: ${params}`);
+  if (_topesYaAvisados.has(table)) return;
+  _topesYaAvisados.add(table);
+  try { toast(`⚠ Una consulta a «${table}» devolvió 1000 filas, que es el tope del servidor: puede haber datos sin mostrar. Avisá para corregirlo.`, 'error'); } catch(e) {}
+}
+
 async function sbGet(table, params='') {
   const r = await sbFetch(`${SB_URL}/rest/v1/${table}?${params}`, { headers: { 'Range': '0-9999', 'Prefer': 'count=none' } });
-  return r.json();
+  const datos = await r.json();
+  if (Array.isArray(datos) && datos.length >= TOPE_FILAS_SERVIDOR) avisarPosibleTope(table, params);
+  return datos;
 }
 
 async function sbGetAll(table, params='') {
@@ -1625,6 +1640,26 @@ function cmpTexto(...campos) {
 async function sbGetAllOrdenado(table, params, comparador) {
   const filas = await sbGetAll(table, params);
   return comparador ? filas.sort(comparador) : filas;
+}
+
+// pagos_suministros de una lista de pagos, TODAS las filas. Un mes entero ya ronda las 480 filas (diciembre 2026: 478) y el
+// servidor corta en 1000 sin avisar; además un pedido con cientos de ids arma una URL enorme, así que se pide por trozos
+// de 150 pagos y cada trozo se pagina. `select` tiene que incluir id (la paginación avanza por id).
+async function leerPagosSuministros(pagoIds, select = 'id,pago_id,suministro_id,importe,importe_propietario') {
+  const ids = [...new Set((pagoIds || []).filter(Boolean))];
+  let todas = [];
+  for (let i = 0; i < ids.length; i += 150) {
+    todas = todas.concat(await sbGetAll('pagos_suministros', `pago_id=in.(${ids.slice(i, i + 150).join(',')})&select=${select}`));
+  }
+  return todas;
+}
+
+// Movimientos de pagos del rango de fechas (Listado de pagos): TODOS, del más nuevo al más viejo. Antes se pedían con un
+// solo pedido ordenado por fecha: con un rango de ~4 meses o más el servidor cortaba en 1000 y se perdían, sin aviso, los
+// más viejos. sbGetAll pagina por id (descarta el orden), así que se reordena acá con el mismo criterio de antes.
+async function leerMovimientosPagosDelRango(desde, hasta) {
+  const movs = await sbGetAll('movimientos_pagos', `fecha=gte.${desde}&fecha=lte.${hasta}&select=*`);
+  return movs.sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')) || (b.id - a.id));
 }
 
 async function sbPost(table, body) {
@@ -1910,8 +1945,7 @@ async function calcularNotificaciones() {
   let psPorPagoNotif = {};
   if (pagosDelMesConSum.length) {
     try {
-      const idsNotif = pagosDelMesConSum.map(p => p.id).join(',');
-      const psRowsNotif = await sbGet('pagos_suministros', `pago_id=in.(${idsNotif})&select=pago_id,suministro_id,importe`);
+      const psRowsNotif = await leerPagosSuministros(pagosDelMesConSum.map(p => p.id));
       psRowsNotif.forEach(r => {
         if (!psPorPagoNotif[r.pago_id]) psPorPagoNotif[r.pago_id] = {};
         psPorPagoNotif[r.pago_id][r.suministro_id] = r.importe;
@@ -5162,7 +5196,7 @@ async function cargarListaServicios(filtro='') {
   let prevPsSuministros = [];
   try {
     if (prevPagoIds.length) {
-      prevPsSuministros = await sbGet('pagos_suministros', `pago_id=in.(${prevPagoIds.join(',')})&select=pago_id,suministro_id,importe,importe_propietario`);
+      prevPsSuministros = await leerPagosSuministros(prevPagoIds);
     }
   } catch(e) {}
   const prevPsSumMap = {}; // suministroId -> importe from prev month
@@ -5173,7 +5207,7 @@ async function cargarListaServicios(filtro='') {
   let pagosSuministros = [];
   try {
     if (pagoIds.length) {
-      pagosSuministros = await sbGet('pagos_suministros', `pago_id=in.(${pagoIds.join(',')})&select=pago_id,suministro_id,importe,importe_propietario`);
+      pagosSuministros = await leerPagosSuministros(pagoIds);
     }
   } catch(e) {}
   // Map: suministroId -> importe (and pagoId -> {suministroId -> importe})
@@ -12014,9 +12048,7 @@ async function renderSrvInforme() {
   let psSuministrosRaw = [];
   if (pagoIds.length) {
     try {
-      psSuministrosRaw = await sbGet('pagos_suministros',
-        `pago_id=in.(${pagoIds.join(',')})&select=id,pago_id,suministro_id,importe,importe_propietario,pagado_proveedor`
-      );
+      psSuministrosRaw = await leerPagosSuministros(pagoIds, 'id,pago_id,suministro_id,importe,importe_propietario,pagado_proveedor');
       psSuministrosRaw = psSuministrosRaw.filter(ps => {
         const sum = DB_SUMINISTROS.find(s => s.id === ps.suministro_id);
         return sum?.tipo === srvKey;
@@ -12911,7 +12943,7 @@ async function renderHistorialPagos() {
 
   let movs = [];
   try {
-    movs = await sbGet('movimientos_pagos', `fecha=gte.${desde}&fecha=lte.${hasta}&order=fecha.desc,id.desc&select=*`);
+    movs = await leerMovimientosPagosDelRango(desde, hasta);
   } catch(e) {
     cont.innerHTML = `<div class="empty-state"><div class="icon">⚠️</div><p>Error al buscar: ${e.message}</p></div>`;
     return;
@@ -13106,7 +13138,7 @@ async function generarReporteMes() {
   const tipoPorSumRep = {};
   (DB_SUMINISTROS||[]).forEach(s => { tipoPorSumRep[s.id] = s.tipo; });
   try {
-    const psRowsRep = await sbGet('pagos_suministros', `pago_id=in.(${pagoIdsRep.join(',')})&select=pago_id,suministro_id,importe`);
+    const psRowsRep = await leerPagosSuministros(pagoIdsRep);
     psRowsRep.forEach(r => {
       const tipo = tipoPorSumRep[r.suministro_id];
       if (!tipo) return;
@@ -16291,7 +16323,7 @@ async function mostrarResultadosPDF(resultados, mes, srv) {
   let psPDF = [];
   if (pagoIdsPDF.length) {
     try {
-      psPDF = await sbGet('pagos_suministros', `pago_id=in.(${[...new Set(pagoIdsPDF)].join(',')})&select=pago_id,suministro_id,importe,importe_propietario`);
+      psPDF = await leerPagosSuministros(pagoIdsPDF);
     } catch(e) { console.error('Error cargando pagos_suministros para el detalle de cargado:', e); }
   }
 
@@ -17085,8 +17117,7 @@ async function renderRecibosEmitir() {
   });
   if (candidatosARevisar.length) {
     try {
-      const idsRev = candidatosARevisar.map(p => p.id).join(',');
-      const psRev = await sbGet('pagos_suministros', `pago_id=in.(${idsRev})&select=pago_id,suministro_id,importe,importe_propietario`);
+      const psRev = await leerPagosSuministros(candidatosARevisar.map(p => p.id));
       if (!window._pagosSuministros) window._pagosSuministros = {};
       psRev.forEach(r => {
         if (!window._pagosSuministros[r.pago_id]) window._pagosSuministros[r.pago_id] = {};
@@ -17161,9 +17192,9 @@ async function renderRecibosEmitir() {
   // cobrar" (antes leía el campo legado monto_xxx, que da $0 para contratos
   // ya migrados a pagos_suministros — mismo bug que había en el recibo real).
   try {
-    const idsPagos = pagos.map(p => p.id).join(',');
-    if (idsPagos) {
-      const psRows = await sbGet('pagos_suministros', `pago_id=in.(${idsPagos})&select=pago_id,suministro_id,importe,importe_propietario`);
+    const idsPagos = pagos.map(p => p.id);
+    if (idsPagos.length) {
+      const psRows = await leerPagosSuministros(idsPagos);
       if (!window._pagosSuministros) window._pagosSuministros = {};
       psRows.forEach(r => {
         if (!window._pagosSuministros[r.pago_id]) window._pagosSuministros[r.pago_id] = {};
