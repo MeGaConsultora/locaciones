@@ -6116,7 +6116,13 @@ function actualizarTotalPct(srv) {
   // Legacy stub - validation now handled by suministros UI
 }
 
+// Cuando el usuario ya aceptó el aviso de "los porcentajes no suman 100%" acá, guardarSuministros (que se llama enseguida,
+// al final de guardar el contrato) no tiene que volver a preguntar lo mismo. Se anota en esta marca; guardarSuministros la
+// consume y la baja. Se baja también al empezar, para que una confirmación vieja nunca valga para otro guardado.
+let _pctYaConfirmadoAlGuardar = false;
+
 function validarPctAlGuardar(contratoId) {
+  _pctYaConfirmadoAlGuardar = false;
   const suministros = leerSuministros();
   // Check for duplicate nro within same contract
   // Permitir duplicados si tienen distinto descuenta_persona_id (misma cuenta dividida entre propietarios)
@@ -6169,7 +6175,9 @@ function validarPctAlGuardar(contratoId) {
   }
 
   if (problemas.length) {
-    return confirm(`Los porcentajes no suman 100% en:\n\n${problemas.join('\n')}\n\n¿Guardar igual?`);
+    const acepto = confirm(`Los porcentajes no suman 100% en:\n\n${problemas.join('\n')}\n\n¿Guardar igual?`);
+    _pctYaConfirmadoAlGuardar = acepto;
+    return acepto;
   }
   return true;
 }
@@ -18235,6 +18243,8 @@ function leerSuministros() {
 }
 
 async function guardarSuministros(contratoId) {
+  const yaConfirmado = _pctYaConfirmadoAlGuardar;   // el usuario ya aceptó el aviso de porcentajes en validarPctAlGuardar
+  _pctYaConfirmadoAlGuardar = false;
   const nuevos = leerSuministros();
 
   // Validate pct sums per nro_cuenta — check across all vigente contracts
@@ -18264,7 +18274,7 @@ async function guardarSuministros(contratoId) {
       problemas.push(`${s.nombre||s.tipo}: suma ${Math.round(total)}% (debe ser 100%)`);
     }
   }
-  if (problemas.length) {
+  if (problemas.length && !yaConfirmado) {
     if (!confirm('⚠ Los porcentajes no suman 100% en:\n\n' + problemas.join('\n') + '\n\n¿Guardar igual?')) return;
   }
   const existentes = DB_SUMINISTROS.filter(x => parseInt(x.contrato_id) === parseInt(contratoId));
