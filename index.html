@@ -8983,7 +8983,7 @@ async function _confirmarCobroInquilinoImpl(hoja, contratoId, mesKey, comisionPc
       const saldoItem = Math.max(0, montoItem - yaPagado);
       const pagar = Math.min(monto, saldoItem);
       if (pagar > 0) {
-        pagadoPorItem[`pagado_${item}`] = yaPagado + pagar;
+        pagadoPorItem[`pagado_${item}`] = redondear2(yaPagado + pagar);
         restante -= pagar;
       }
     }
@@ -9000,7 +9000,7 @@ async function _confirmarCobroInquilinoImpl(hoja, contratoId, mesKey, comisionPc
         const saldoItem = Math.max(0, monto - yaPagado);
         if (saldoItem <= 0) continue;
         const pagar = Math.min(restante, saldoItem);
-        pagadoPorItem[`pagado_${item}`] = yaPagado + pagar;
+        pagadoPorItem[`pagado_${item}`] = redondear2(yaPagado + pagar);
         restante -= pagar;
       }
     }
@@ -9020,7 +9020,7 @@ async function _confirmarCobroInquilinoImpl(hoja, contratoId, mesKey, comisionPc
       const saldoItem = Math.max(0, monto - yaPagado);
       if (saldoItem <= 0) continue;
       const pagar = Math.min(restante, saldoItem);
-      pagadoPorItem[`pagado_${item}`] = yaPagado + pagar;
+      pagadoPorItem[`pagado_${item}`] = redondear2(yaPagado + pagar);
       restante -= pagar;
     }
   }
@@ -12116,7 +12116,7 @@ async function renderSrvInforme() {
       //    completo (aunque este ítem puntual no fuera su responsabilidad).
       const algunAbonado = contratosInfo.some(ci => {
         const tieneParteReal = (ci.ps.importe||0) > 0;
-        if (tieneParteReal) return (ci.pago?.[campoPagado] || 0) >= (ci.ps.importe || 0);
+        if (tieneParteReal) return (ci.pago?.[campoPagado] || 0) >= (ci.ps.importe || 0) - 0.005;
         // 100% propietario en este contrato: contar como cubierto solo si el
         // mes de ESE contrato está realmente cargado y completamente pagado
         // (no alcanza con total=0 y saldo=0, que sería un falso positivo trivial).
@@ -12138,7 +12138,7 @@ async function renderSrvInforme() {
     // Sistema viejo — fallback
     filas = pagos.filter(p => (p[campo]||0) > 0).map(pago => {
       const c = DB.contratos.find(x => x.hoja === pago.hoja);
-      const abonado = (pago[campoPagado]||0) >= (pago[campo]||0);
+      const abonado = (pago[campoPagado]||0) >= (pago[campo]||0) - 0.005;
       return { ps: null, pago, c, sum: null, importe: pago[campo]||0, abonado, pagadoProveedor: false, psIds: [] };
     });
   }
@@ -15911,7 +15911,7 @@ async function recargarDatosEPE() {
       const importeInquilino = psRow?.importe || 0;
       // Pagado si el inquilino abonó >= lo que le corresponde de este suministro
       // Solo filtrar si importeInquilino > 0 (ya tiene dato cargado) Y pagadoEpe cubre
-      const yaPago = importeInquilino > 0 && pagadoEpe >= importeInquilino;
+      const yaPago = importeInquilino > 0 && pagadoEpe >= importeInquilino - 0.005;
       if (yaPago) return null;
       const importe = usar2do ? (imp2 || imp1) : imp1;
       return {
@@ -15943,7 +15943,7 @@ async function recargarDatosEPE() {
         if (!ps.importe || ps.importe <= 0) continue;
         const pago = DB.pagos?.find(p => p.id === ps.pago_id && p.mes?.startsWith(mesKey));
         if (!pago) continue;
-        if ((pago.pagado_epe || 0) >= ps.importe) {
+        if ((pago.pagado_epe || 0) >= ps.importe - 0.005) {
           // Alguno pagó — excluir todos los suministros compartidos de esta cuenta
           sumsDeNro.forEach(s => suministrosConPago.add(s.id));
           break;
@@ -16025,7 +16025,7 @@ async function confirmarImportarEPE() {
       const psActual = await sbGet('pagos_suministros', `pago_id=eq.${p.id}&suministro_id=eq.${sum.id}&limit=1`).catch(()=>[]);
       const importeInquilino = psActual.length ? (psActual[0].importe || 0) : 0;
       const pagadoEpe = p.pagado_epe || 0;
-      if (importeInquilino > 0 && pagadoEpe >= importeInquilino) continue;
+      if (importeInquilino > 0 && pagadoEpe >= importeInquilino - 0.005) continue;
 
       const montoInq = Math.round(d.importe * (sum.pct_inquilino||0) / 100 * 100) / 100;
       const montoProp = Math.round(d.importe * (sum.pct_propietario||0) / 100 * 100) / 100;
