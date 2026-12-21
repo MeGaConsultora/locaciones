@@ -72,6 +72,6 @@ commit;
 --   select table_name, column_name, numeric_precision, numeric_scale
 --   from information_schema.columns
 --   where table_schema = 'public' and data_type = 'numeric'
---     and column_name !~ '^(pct_|porcentaje|comision_porcentaje|interes_punitorio)'
+--     and column_name !~ '(pct_|porcentaje|interes_punitorio)'
 --     and (numeric_scale is distinct from 2 or numeric_precision is distinct from 14);
 -- ------------------------------------------------------------
