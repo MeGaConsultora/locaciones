@@ -12180,6 +12180,10 @@ async function renderSrvInforme() {
       const nroB = (b.sum?.nro_cuenta || b.nro || (b.c ? (tipo==='srv-epe' ? b.c.nro_epe : tipo==='srv-agua' ? b.c.nro_agua : b.c.nro_tgiu) : '') || '').toString();
       return nroA.localeCompare(nroB, undefined, { numeric: true });
     });
+  } else if (orden === 'importe') {
+    // Por importe: la primera vez de mayor a menor; tocando de nuevo el encabezado se invierte. Empates por contrato.
+    const dir = window._srvInfImporteAsc ? 1 : -1;
+    filas.sort((a, b) => ((a.importe||0) - (b.importe||0)) * dir || (a.c?.titulo||a.pago?.hoja||'').toLowerCase().localeCompare((b.c?.titulo||b.pago?.hoja||'').toLowerCase()));
   } else {
     filas.sort((a, b) => (a.c?.titulo||a.pago?.hoja||'').toLowerCase().localeCompare((b.c?.titulo||b.pago?.hoja||'').toLowerCase()));
   }
@@ -12214,7 +12218,7 @@ async function renderSrvInforme() {
       <th style="padding:8px;width:32px"></th>
       <th style="padding:8px;text-align:left;font-size:0.72rem;text-transform:uppercase;cursor:pointer;user-select:none" onclick="srvInfOrdenarPor('contrato')" title="Ordenar por contrato">Contrato${orden==='contrato'?' ▾':''}</th>
       <th style="padding:8px;text-align:left;font-size:0.72rem;text-transform:uppercase;cursor:pointer;user-select:none" onclick="srvInfOrdenarPor('nro')" title="Ordenar por N° de servicio">Nº servicio${orden==='nro'?' ▾':''}</th>
-      <th style="padding:8px;text-align:right;font-size:0.72rem;text-transform:uppercase">Importe</th>
+      <th style="padding:8px;text-align:right;font-size:0.72rem;text-transform:uppercase;cursor:pointer;user-select:none" onclick="srvInfOrdenarPor('importe')" title="Ordenar por importe (tocá de nuevo para invertir)">Importe${orden==='importe'?(window._srvInfImporteAsc?' ▴':' ▾'):''}</th>
       <th style="padding:8px;text-align:center;font-size:0.72rem;text-transform:uppercase">Inq. abonó</th>
       <th style="padding:8px;text-align:center;font-size:0.72rem;text-transform:uppercase">
         <div style="display:flex;align-items:center;justify-content:center;gap:6px">
@@ -12329,6 +12333,8 @@ function imprimirSrvInforme() {
 }
 
 function srvInfOrdenarPor(campo) {
+  // Importe: tocar el encabezado de nuevo invierte el sentido (primero de mayor a menor)
+  if (campo === 'importe') window._srvInfImporteAsc = window._srvInfOrden === 'importe' ? !window._srvInfImporteAsc : false;
   window._srvInfOrden = campo;
   renderSrvInforme();
 }
