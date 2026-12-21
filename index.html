@@ -4189,6 +4189,11 @@ async function regenerarMeses(contratoId, hoja) {
       m++; if (m > 12) { m = 1; y++; }
     }
 
+    // Si ya había meses, los que no toca actualizar heredan el alquiler vigente
+    if (mesesExistentes.size > 0) {
+      nuevos.splice(0, nuevos.length, ...filasMesesNuevos(c, hoja, nuevos.map(x => x.mes.substring(0,7)), DB.pagos));
+    }
+
     if (!nuevos.length) {
       toast('Todos los meses ya existen — nada que regenerar ✓');
     } else {
@@ -4234,9 +4239,10 @@ async function revertirRescision(contratoId, hoja) {
         }
         m++; if (m > 12) { m = 1; y++; }
       }
+      nuevos.splice(0, nuevos.length, ...filasMesesNuevos(c, hoja, nuevos.map(x => x.mes.substring(0,7)), DB.pagos));
       if (nuevos.length) {
         for (let i = 0; i < nuevos.length; i += 50) await sbPost('pagos', nuevos.slice(i, i+50));
-        toast(`Rescisión revertida ✓ — ${nuevos.length} mes/es regenerados (sin importes)`);
+        toast(`Rescisión revertida ✓ — ${nuevos.length} mes/es regenerados`);
       } else {
         toast('Rescisión revertida ✓');
       }
@@ -4755,6 +4761,47 @@ async function proyectarPeriodo(hoja, desdeKey, importe, periodicidad, diaVenc, 
   return count;
 }
 
+// ¿A este contrato le toca actualizar el alquiler en mesKey ('YYYY-MM')? Sí, si lo dice la cuenta desde el inicio del
+// contrato, o si el alquiler viene igual hace al menos un período (cubre contratos cuya periodicidad cambió).
+// Un mes "sin alquiler" NO alcanza: al prorrogar un contrato aparecen meses vacíos que no corresponde aumentar
+// (caso real 26/11/2026: dos trimestrales prorrogados recibieron un aumento fuera de término).
+function leTocaActualizar(c, mesKey, pagos) {
+  const periodo = {'Mensual':1,'Bimestral':2,'Trimestral':3,'Cuatrimestral':4,'Semestral':6,'Anual':12}[c.periodicidad_actualizacion] || 0;
+  if (!periodo) return false;
+  const num = k => { const [y, m] = k.split('-').map(Number); return y * 12 + m; };
+  if (c.vigencia_desde) {
+    const transcurridos = num(mesKey) - num(c.vigencia_desde.substring(0,7));
+    if (transcurridos > 0 && transcurridos % periodo === 0) return true;
+  }
+  const previos = pagos.filter(p => p.hoja === c.hoja && p.importe_alquiler > 0 && p.mes && p.mes.substring(0,7) < mesKey)
+    .sort((a, b) => b.mes.localeCompare(a.mes));
+  if (!previos.length) return true;
+  let desde = previos[0].mes;
+  for (const p of previos) {
+    if (p.importe_alquiler !== previos[0].importe_alquiler) break;
+    desde = p.mes;
+  }
+  return num(mesKey) - num(desde.substring(0,7)) >= periodo;
+}
+
+// Filas de meses NUEVOS de un contrato que ya tenía meses (prórroga, regeneración). mesKeys va en orden.
+// Los que caen dentro del período en curso heredan el alquiler del mes anterior; desde el primer mes en que toca
+// actualizar quedan en 0, a la espera del actualizador.
+function filasMesesNuevos(c, hoja, mesKeys, pagos) {
+  const contrato = { ...c, hoja };
+  const conocidos = pagos.filter(p => p.hoja === hoja && p.mes);
+  return mesKeys.map(key => {
+    const anterior = conocidos.filter(p => p.mes.substring(0,7) < key).sort((a, b) => b.mes.localeCompare(a.mes))[0];
+    const periodicidad = contrato.periodicidad_actualizacion;
+    const hereda = anterior && anterior.importe_alquiler > 0 && periodicidad &&
+      (periodicidad === 'Sin actualización' || !leTocaActualizar(contrato, key, conocidos));
+    const imp = hereda ? anterior.importe_alquiler : 0;
+    const fila = { hoja, mes: key + '-01', corresponde_a_mes: key + '-01', importe_alquiler: imp, total: imp, saldo: imp, pagado: '0' };
+    conocidos.push(fila);
+    return fila;
+  });
+}
+
 function filtrarContratosActualizar() {
   const mesKey = document.getElementById('act-mes')?.value || TODAY.substring(0,7);
   const filtroPerio = document.getElementById('act-filtro-perio')?.value || '';
@@ -4787,15 +4834,17 @@ function filtrarContratosActualizar() {
   window._contratosActualizar = contratos;
   const lista = document.getElementById('act-lista');
   const count = document.getElementById('act-count');
-  if (count) count.textContent = `${contratos.length} contrato/s`;
+  // Los que tienen el mes vacío pero no les toca por periodicidad van primero y destildados
+  const toca = {};
+  contratos.forEach(c => { toca[c.id] = leTocaActualizar(c, mesKey, DB.pagos); });
+  const noTocan = contratos.filter(c => !toca[c.id]).length;
+  if (count) count.textContent = `${contratos.length - noTocan} contrato/s`;   // el renglón sigue con "que actualizan ese mes"
   if (!lista) return;
 
   // Preservar el estado de seleccion (checked/unchecked) de la lista anterior, por contrato id
   const seleccionPrevia = {};
-  let huboSeleccionPrevia = false;
   document.querySelectorAll('.act-chk').forEach(chk => {
-    seleccionPrevia[chk.dataset.id] = chk.checked;
-    huboSeleccionPrevia = true;
+    seleccionPrevia[chk.dataset.id] = { checked: chk.checked, toca: chk.dataset.toca };
   });
 
   if (!contratos.length) {
@@ -4811,18 +4860,21 @@ function filtrarContratosActualizar() {
   prevM--; if (prevM < 1) { prevM = 12; prevY--; }
   const mesPrevKey = `${prevY}-${String(prevM).padStart(2,'0')}`;
 
-  lista.innerHTML = contratos.map(c => {
+  lista.innerHTML = [...contratos].sort((a, b) => Number(toca[a.id]) - Number(toca[b.id])).map(c => {
     // Base: importe del mes anterior al "desde" (no el último proyectado)
     const pagoPrev = DB.pagos.filter(p => p.hoja===c.hoja && p.mes?.startsWith(mesPrevKey) && p.importe_alquiler>0)[0];
     const alqActual = pagoPrev?.importe_alquiler || DB.pagos.filter(p => p.hoja===c.hoja && p.importe_alquiler>0).sort((a,b)=>b.mes?.localeCompare(a.mes))[0]?.importe_alquiler || 0;
     const nuevo = pct > 0 ? Math.round(alqActual * (1 + pct/100)) : alqActual;
-    // Mantener el estado previo de seleccion si existia; si es la primera vez (lista nueva), tildado por defecto
-    const estabaChecked = huboSeleccionPrevia ? (seleccionPrevia[c.id] !== undefined ? seleccionPrevia[c.id] : true) : true;
+    // Mantener la selección previa (si no cambió si le toca o no); si es nueva, tildado solo si le toca
+    const marca = toca[c.id] ? '1' : '0';
+    const previa = seleccionPrevia[c.id];
+    const estabaChecked = previa && previa.toca === marca ? previa.checked : toca[c.id];
     return `<div style="background:var(--cream);border-radius:8px;padding:0.75rem 1rem;margin-bottom:0.5rem;display:grid;grid-template-columns:auto 1fr auto auto auto;align-items:center;gap:1rem;flex-wrap:wrap">
-      <input type="checkbox" class="act-chk" data-id="${c.id}" ${estabaChecked?'checked':''} style="width:16px;height:16px;cursor:pointer" onchange="actualizarBotonConfirmar()">
+      <input type="checkbox" class="act-chk" data-id="${c.id}" data-toca="${marca}" ${estabaChecked?'checked':''} style="width:16px;height:16px;cursor:pointer" onchange="actualizarBotonConfirmar()">
       <div>
         <strong style="font-size:0.88rem">${c.titulo||c.hoja}</strong>
         <div style="font-size:0.75rem;color:#888">${c.periodicidad_actualizacion} · ${c.indice_actualizacion||'—'}</div>
+        ${toca[c.id] ? '' : '<div style="font-size:0.72rem;color:#c0392b;font-weight:600">⚠ No le toca según la periodicidad: tiene el mes sin alquiler. Tildalo solo si corresponde.</div>'}
       </div>
       <div style="text-align:right">
         <div style="font-size:0.72rem;color:#888">Actual</div>
@@ -4904,7 +4956,8 @@ function previsualizarActualizacion() {
 }
 
 function toggleSeleccionActualizar(seleccionar) {
-  document.querySelectorAll('.act-chk').forEach(chk => chk.checked = seleccionar);
+  // "Todos" no incluye los que no les toca actualizar: esos se tildan de a uno
+  document.querySelectorAll('.act-chk').forEach(chk => chk.checked = seleccionar && chk.dataset.toca !== '0');
   actualizarBotonConfirmar();
 }
 
@@ -5014,9 +5067,12 @@ function previsualizarConfirmacion() {
     const avisoDiaInicio = (diaInicio && diaInicio !== 1)
       ? `<div style="font-size:0.7rem;color:#c0392b;margin-top:2px">⚠ Contrato inició el día ${diaInicio} (no el 1º) — el cálculo de actualización solo considera mes/año, verificar que corresponda</div>`
       : '';
+    const avisoNoToca = leTocaActualizar(c, document.getElementById('act-mes')?.value || desde, DB.pagos) ? ''
+      : '<div style="font-size:0.7rem;color:#c0392b;font-weight:600;margin-top:2px">⚠ No le toca actualizar según la periodicidad</div>';
     return `<tr style="border-bottom:1px solid var(--border)">
       <td style="padding:5px 8px;font-size:0.82rem">
         <div>${c.titulo||c.hoja}</div>
+        ${avisoNoToca}
         <div style="font-size:0.72rem;color:var(--accent);margin-top:2px">📅 ${rangMeses}</div>
         <div style="font-size:0.7rem;color:#888;margin-top:2px">${existentes} existente/s · ${nuevos} nuevo/s</div>
         ${avisoPagoPrevio}
@@ -11564,6 +11620,13 @@ async function actualizarContrato(id) {
             mesesNuevos.push({ hoja, mes: mesStr, corresponde_a_mes: mesStr, importe_alquiler: imp, total: imp, saldo: imp, pagado: '0' });
             esPrimerMesNuevo = false;
             m++; if (m > 12) { m = 1; y++; }
+          }
+          // Prórroga de un contrato que ya tenía meses: los que no toca actualizar heredan el alquiler vigente
+          if (ultimoMes) {
+            const contratoNuevo = { ...contratoOriginal, vigencia_desde: nuevaDesde || contratoOriginal.vigencia_desde,
+              periodicidad_actualizacion: body.periodicidad_actualizacion ?? contratoOriginal.periodicidad_actualizacion };
+            mesesNuevos.splice(0, mesesNuevos.length, ...filasMesesNuevos(contratoNuevo, hoja,
+              mesesNuevos.map(x => x.mes.substring(0,7)), [...DB.pagos, ...pagosExistentes]));
           }
           if (mesesNuevos.length > 0) {
             for (let i = 0; i < mesesNuevos.length; i += 50) {
