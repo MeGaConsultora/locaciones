@@ -1662,14 +1662,29 @@ async function leerMovimientosPagosDelRango(desde, hasta) {
   return movs.sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')) || (b.id - a.id));
 }
 
+// Campos de plata: se guardan SIEMPRE redondeados a centavos. Sumar y restar importes en JavaScript deja residuos
+// de coma flotante (28040.439999999995 en vez de 28040.44) que después hacen fallar comparaciones exactas.
+// Solo toca valores numéricos de campos de importes (importe*, monto*, saldo, total, pagado_*, honorarios);
+// porcentajes, tasas e índices se guardan tal cual.
+function redondearDinero(body) {
+  if (Array.isArray(body)) return body.map(redondearDinero);
+  if (!body || typeof body !== 'object') return body;
+  const salida = {};
+  for (const [k, v] of Object.entries(body)) {
+    const esDinero = /^(importe(_\w+)?|monto(_\w+)?|saldo|total|pagado_\w+|honorarios)$/.test(k);
+    salida[k] = (esDinero && typeof v === 'number' && isFinite(v)) ? Math.round((v + Number.EPSILON) * 100) / 100 : v;
+  }
+  return salida;
+}
+
 async function sbPost(table, body) {
-  const r = await sbFetch(`${SB_URL}/rest/v1/${table}`, { method:'POST', body: JSON.stringify(body) });
+  const r = await sbFetch(`${SB_URL}/rest/v1/${table}`, { method:'POST', body: JSON.stringify(redondearDinero(body)) });
   const text = await r.text();
   return text ? JSON.parse(text) : {};
 }
 
 async function sbPatch(table, id, body) {
-  const r = await sbFetch(`${SB_URL}/rest/v1/${table}?id=eq.${id}`, { method:'PATCH', body: JSON.stringify(body) });
+  const r = await sbFetch(`${SB_URL}/rest/v1/${table}?id=eq.${id}`, { method:'PATCH', body: JSON.stringify(redondearDinero(body)) });
   const text = await r.text();
   return text ? JSON.parse(text) : {};
 }
@@ -3949,7 +3964,7 @@ async function actualizarExtra(extraId, campo, valor) {
   try {
     const val = campo==='importe' ? parseFloat(valor)||0 : valor;
     await fetch(`${SB_URL}/rest/v1/pagos_extras?id=eq.${extraId}`, {
-      method:'PATCH', headers:HEADERS, body:JSON.stringify({[campo]:val})
+      method:'PATCH', headers:HEADERS, body:JSON.stringify(redondearDinero({[campo]:val}))
     });
     for (const pagoId in extrasActuales) {
       const e = extrasActuales[pagoId].find(x=>x.id===extraId);
@@ -7654,7 +7669,7 @@ async function guardarExtraGP(extraId, pagoId) {
     const propietarioPId = cargo === 'propietario' ? (parseInt(propSel?.value)||null) : null;
     await fetch(`${SB_URL}/rest/v1/pagos_extras?id=eq.${extraId}`, {
       method:'PATCH', headers:HEADERS,
-      body:JSON.stringify({concepto, importe, a_cargo_de:cargo, tipo, propietario_persona_id: propietarioPId})
+      body:JSON.stringify(redondearDinero({concepto, importe, a_cargo_de:cargo, tipo, propietario_persona_id: propietarioPId}))
     });
     // Recalcular total y saldo del pago. pagoId debería llegar siempre
     // explícito ahora (todos los onclick que llaman a esta función lo
