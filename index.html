@@ -20,7 +20,7 @@
     });
   }
 </script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://fastly.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:wght@300;400;500;600&family=Roboto+Mono:wght@400;500&family=Caveat:wght@500&display=swap" rel="stylesheet">
 <style>
   :root {
@@ -19351,7 +19351,7 @@ function archivosBackup(tablas, { documentos, boletas }) {
   return [...lista.values()];
 }
 
-async function cargarFflate() { return import('https://cdn.jsdelivr.net/npm/fflate@0.8.2/+esm'); }
+async function cargarFflate() { return import('https://fastly.jsdelivr.net/npm/fflate@0.8.2/+esm'); }
 
 async function armarBackup(opciones, avisar) {
   const { documentos = true, boletas = false } = opciones || {};
