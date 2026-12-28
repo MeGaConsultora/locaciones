@@ -8857,6 +8857,26 @@ async function confirmarCobroInquilino(hoja, contratoId, mesKey, comisionPct) {
   }
 }
 
+// Detalle del "Saldo pendiente" al pie del recibo: a los ítems regulares (alquiler y servicios) les suma los extras del
+// inquilino que siguen sin cobrar (los descuentos/créditos, en negativo), y si aun así no coincide con el saldo, agrega una
+// línea con la diferencia, para que el detalle SIEMPRE cierre con el saldo que se muestra arriba. `idsCobradosAhora` son los
+// extras tildados en este cobro: en memoria todavía figuran sin cobrar.
+function completarDetallePendiente(itemsServicios, extras, idsCobradosAhora, nuevoSaldo) {
+  const cobrados = new Set((idsCobradosAhora || []).map(Number));
+  const items = [...(itemsServicios || [])];
+  for (const e of (extras || [])) {
+    if (e.a_cargo_de === 'propietario' || e.cobrado || cobrados.has(Number(e.id))) continue;
+    const importe = parseFloat(e.importe) || 0;
+    const saldo = (e.tipo === 'descuento' || e.tipo === 'credito') ? -importe : importe;
+    if (Math.abs(saldo) > 0.004) items.push({ label: (e.concepto || 'Extra').trim(), saldo });
+  }
+  const diferencia = Math.round(((nuevoSaldo || 0) - items.reduce((s, it) => s + it.saldo, 0)) * 100) / 100;
+  if (items.length && Math.abs(diferencia) >= 0.01) {
+    items.push({ label: diferencia < 0 ? 'Pagado a cuenta' : 'Otros conceptos', saldo: diferencia });
+  }
+  return items;
+}
+
 // Nombre de un extra a partir del <label> de la pantalla de cobro: solo los nodos de texto del propio label
 // (el <input> y el <span> con "(débito)" no cuentan). Sin texto, 'Extra'.
 function nombreExtraDeLabel(lblEl) {
@@ -9519,6 +9539,9 @@ async function _confirmarCobroInquilinoImpl(hoja, contratoId, mesKey, comisionPc
     if (saldoItem > 0) itemsPendientes.push({ label: labels2[item], saldo: saldoItem });
   }
 
+  // Sumar al detalle los extras sin cobrar (el saldo pendiente ya los incluye: sin ellos el detalle no cerraba)
+  const detallePendiente = completarDetallePendiente(itemsPendientes, extrasActuales[p.id] || [], extrasChkDetalle.map(e => e.id), nuevoSaldo);
+
   // Honorarios pendientes como comentario informativo
   const cuotasH = DB_GASTOS_CUOTAS.filter(g => parseInt(g.contrato_id) === contratoId);
   const totalInqH = cuotasH.reduce((s,g) => s+(g.monto_inquilino||0), 0);
@@ -9547,7 +9570,7 @@ async function _confirmarCobroInquilinoImpl(hoja, contratoId, mesKey, comisionPc
     itemsAbonados: itemsRecibo,
     totalAbonado: totalCobrado,
     nuevoSaldo,
-    itemsPendientes,
+    itemsPendientes: detallePendiente,
     detalleAplicacion,
     saldoHonorarios
   }, _ventanaRecibo);
@@ -11787,7 +11810,7 @@ function imprimirRecibo(data, ventanaPreabierta) {
           ${data.detalleAplicacion.map(d => `<div style="display:flex;justify-content:space-between;padding:1px 0"><span>${d.mes}</span><span>${formatMoney(d.monto)}</span></div>`).join('')}
         </div>` : ''}
         ${data.nuevoSaldo > 0 ? `<div style="background:#fff3cd;border-radius:4px;padding:5px 10px;font-size:0.75rem;color:#856404">⚠ Saldo pendiente: <strong>${formatMoney(data.nuevoSaldo)}</strong>
-        ${data.itemsPendientes && data.itemsPendientes.length > 0 ? '<br><span style="font-size:0.7rem">Pendiente: ' + data.itemsPendientes.map(it => it.label + ' ' + formatMoney(it.saldo)).join(' · ') + '</span>' : ''}
+        ${data.itemsPendientes && data.itemsPendientes.length > 0 ? '<br><span style="font-size:0.7rem">Pendiente: ' + data.itemsPendientes.map(it => String(it.label).replace(/</g,'&lt;') + ' ' + (it.saldo < 0 ? '−' + formatMoney(-it.saldo) : formatMoney(it.saldo))).join(' · ') + '</span>' : ''}
       </div>` : '<div style="background:#d4edda;border-radius:4px;padding:5px 10px;font-size:0.75rem;color:#155724">✓ Mes cancelado en su totalidad</div>'}
         ${data.saldoHonorarios > 0 ? `<div style="background:#f5f0e8;border-radius:4px;padding:5px 10px;font-size:0.72rem;color:#856404;margin-top:4px">📌 Honorarios pendientes: <strong>${formatMoney(data.saldoHonorarios)}</strong></div>` : ''}
       </div>
