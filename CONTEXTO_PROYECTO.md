@@ -227,6 +227,14 @@ Caso real: Secchi-Cuatrin y Monje-BorterV (trimestrales) vencían 30/11, se pror
 - `revertirItem` (↩ de un servicio) saca solo ese servicio del historial y descuenta solo su importe de Caja (`planRevertirItem`), avisando antes cuánto. Nunca toca honorarios.
 - `revertirPagoACuenta` y `revertirExtraCubierto` usan la misma lógica (`planRevertir`): descuentan historial y Caja; lo que no tiene registro se avisa y no se toca. Un descuento (crédito) no mueve Caja.
 
+## PARTE 6P — PUBLICACIONES EN LA WEB (venta / alquiler) (dic 2026)
+
+- Tabla `publicaciones` y bucket público `publicaciones` (script `22_publicaciones_web.sql`). El visitante sin sesión solo lee lo marcado como visible; solo el admin escribe.
+- Se cargan desde Inmuebles → 🌐 (`abrirPublicacion`). Precio vacío = "Consultar". Fotos achicadas en el navegador (1600 px, JPG). Video: enlace de YouTube.
+- La web pública NO debe leer `inmuebles`, `contratos` ni `personas`: solo `publicaciones`.
+- La copia manual incluye la tabla, no las fotos.
+- Pendiente: la web pública que muestre las publicaciones (diseño de muestra en `web-muestra/`, fuera del repo).
+
 ## PARTE 7 — PENDIENTES / TEMAS ABIERTOS
 - DECIMALES EN IMPORTES (dic 2026): sumar/restar importes en JS deja residuos de coma flotante (caso real: `pagado_tgiu = 28040.439999999995` vs importe `28040.44`, el informe "Servicios a abonar" lo mostraba como no abonado). HECHO: (1) las comparaciones de "abonado" toleran medio centavo; (2) `redondearDinero()` redondea a centavos los campos de plata (importe*, monto*, saldo, total, pagado_*, honorarios) en `sbPost`/`sbPatch` y en las 2 escrituras directas a `pagos_extras`; no toca porcentajes ni tasas. Las columnas de plata eran `numeric` SIN límite de decimales (no flotantes; verificado 21/12/2026, sin vistas que las usen), por eso la base guardaba el residuo tal cual. `sql_historial_local/21_importes_a_centavos.sql` las pasa a `numeric(14,2)` redondeando lo guardado (en transacción; si algo falla no cambia nada). ESTADO: HECHO EN PRODUCCIÓN (corrido por el admin el 21/12/2026, sin errores); probado antes con PGlite. Al crear una columna de plata nueva, definirla como `numeric(14,2)`. Pruebas: `redondeo_dinero.test.mjs`, `servicios_abonar_centavos.test.mjs`.
 - DECIDIDO (oct 2026): la regla del total de un mes vive en DOS lugares (calcularTotal en index.html y total_calculado_pago en SQL) a propósito; las pruebas (saldos_sql.test.mjs) avisan si divergen. Pasar a una sola regla (que la pantalla lea el valor de la base) queda como opción SOLO si la regla empieza a cambiar seguido o reaparecen desfases.

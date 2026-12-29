@@ -19017,7 +19017,244 @@ function formatDireccion(inm, short=false) {
   return dir.trim() || '—';
 }
 
+// ============================================================
+// PUBLICACIONES EN LA WEB (venta / alquiler) — tabla "publicaciones" (script 22)
+// Es una tabla aparte: la web pública nunca lee inmuebles, contratos ni personas.
+// ============================================================
+let DB_PUBLICACIONES = null; // null: todavía no se leyó · false: falta correr el script 22
+let _pubIntentada = false;
+const PUB_FALTA_SCRIPT = 'Falta correr en Supabase el script 22 (publicaciones para la web).';
+
+async function cargarPublicaciones() {
+  _pubIntentada = true;
+  try { DB_PUBLICACIONES = await sbGetAll('publicaciones', 'select=*'); }
+  catch(e) {
+    DB_PUBLICACIONES = /PGRST205|42P01/.test(e.message) ? false : null;
+    if (DB_PUBLICACIONES === null) console.warn('No se pudieron leer las publicaciones:', e);
+  }
+}
+
+// "98.000", "450.000,50", "$ 450000" → número. Vacío → null. Si es ambiguo ("98.5") → NaN, para no publicar mal un precio.
+function leerImporte(texto) {
+  const t = String(texto ?? '').replace(/US\$|U\$S|\$|\s/gi, '');
+  if (!t) return null;
+  if (!/^(\d{1,3}(\.\d{3})+|\d+)(,\d{1,2})?$/.test(t)) return NaN;
+  return Number(t.replace(/\./g, '').replace(',', '.'));
+}
+
+// Código del video de un enlace de YouTube (youtu.be, watch?v=, shorts, embed). null si no es uno.
+function idYoutube(enlace) {
+  const m = /^(?:https?:\/\/)?(?:www\.|m\.)?(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|embed\/|live\/))([\w-]{11})(?![\w-])/.exec(String(enlace || '').trim());
+  return m ? m[1] : null;
+}
+
+// Arma lo que se guarda a partir de lo escrito en el formulario. Devuelve { datos } o { error }.
+function armarPublicacion(f) {
+  const texto = v => String(v ?? '').trim() || null;
+  if (!['venta', 'alquiler'].includes(f.operacion)) return { error: 'Elegí si es venta o alquiler' };
+  if (!texto(f.titulo)) return { error: 'Poné un título para la publicación' };
+  const numeros = {};
+  for (const [campo, nombre, entero] of [['precio', 'El precio'], ['dormitorios', 'Los dormitorios', true], ['banos', 'Los baños', true],
+    ['sup_cubierta', 'La superficie cubierta'], ['sup_terreno', 'El terreno']]) {
+    const n = leerImporte(f[campo]);
+    if (Number.isNaN(n) || (entero && n !== null && !Number.isInteger(n))) return { error: `${nombre} no se entiende. Escribilo como 98000 o 98.000` };
+    numeros[campo] = n;
+  }
+  if (numeros.precio === 0) numeros.precio = null;
+  if (texto(f.video_url) && !idYoutube(f.video_url)) return { error: 'El enlace del video no es de YouTube. Copialo desde "Compartir"' };
+  return { datos: {
+    operacion: f.operacion, titulo: texto(f.titulo), descripcion: texto(f.descripcion), tipo: texto(f.tipo),
+    localidad: texto(f.localidad), direccion: texto(f.direccion), ...numeros, moneda: f.moneda === 'USD' ? 'USD' : 'ARS',
+    cochera: !!f.cochera, video_url: texto(f.video_url), estado: f.estado || 'disponible',
+    destacada: !!f.destacada, publicado: !!f.publicado
+  } };
+}
+
+function direccionPublica(inm) {
+  let d = [inm.calle, inm.numero].filter(Boolean).join(' ');
+  if (inm.piso) d += `, piso ${inm.piso}`;
+  if (inm.dpto) d += `, dpto. ${inm.dpto}`;
+  return d;
+}
+
+const urlFotoPublica = ruta => `${SB_URL}/storage/v1/object/public/publicaciones/${ruta}`;
+
+// Achica la foto en el navegador antes de subirla (lado mayor 1600 px), respetando la orientación del celular
+async function achicarFoto(archivo, maxLado = 1600) {
+  let bmp;
+  try { bmp = await createImageBitmap(archivo, { imageOrientation: 'from-image' }); }
+  catch(e) { throw new Error(`No se pudo leer "${archivo.name}". Si es una foto de iPhone en formato HEIC, guardala como JPG.`); }
+  const k = Math.min(1, maxLado / Math.max(bmp.width, bmp.height));
+  const lienzo = document.createElement('canvas');
+  lienzo.width = Math.round(bmp.width * k); lienzo.height = Math.round(bmp.height * k);
+  const g = lienzo.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, lienzo.width, lienzo.height);
+  g.drawImage(bmp, 0, 0, lienzo.width, lienzo.height);
+  bmp.close();
+  return new Promise((ok, mal) => lienzo.toBlob(b => b ? ok(b) : mal(new Error('No se pudo achicar la foto')), 'image/jpeg', 0.82));
+}
+
+async function subirFotoPublicacion(inmuebleId, blob) {
+  const ruta = `${inmuebleId}/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.jpg`;
+  const r = await fetchStorage(`${SB_URL}/storage/v1/object/publicaciones/${ruta}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+  if (!r.ok) throw new Error('No se pudo subir la foto: ' + await r.text());
+  return ruta;
+}
+
+async function borrarFotosPublicacion(rutas) {
+  if (!rutas.length) return;
+  try {
+    const r = await fetchStorage(`${SB_URL}/storage/v1/object/publicaciones`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefixes: rutas }) });
+    if (!r.ok) console.warn('No se pudieron borrar fotos:', await r.text());
+  } catch(e) { console.warn('No se pudieron borrar fotos:', e); }
+}
+
+// Botón de la columna de la pestaña Inmuebles
+function botonPublicacion(inmuebleId) {
+  const suyas = (DB_PUBLICACIONES || []).filter(x => x.inmueble_id === inmuebleId);
+  const visible = suyas.some(x => x.publicado);
+  const texto = visible ? '🌐 En la web' : suyas.length ? '🌐 Sin publicar' : '🌐 Publicar';
+  const estilo = visible ? 'color:var(--green);border-color:var(--green);' : '';
+  return `<button class="btn btn-secondary" style="${estilo}font-size:0.75rem;padding:4px 10px;margin-right:4px;white-space:nowrap" onclick="abrirPublicacion(${inmuebleId})">${texto}</button>`;
+}
+
+async function abrirPublicacion(inmuebleId, operacion) {
+  if (!Array.isArray(DB_PUBLICACIONES)) await cargarPublicaciones();
+  if (DB_PUBLICACIONES === false) { toast(PUB_FALTA_SCRIPT, 'error'); return; }
+  if (!DB_PUBLICACIONES) { toast('No se pudieron leer las publicaciones. Probá de nuevo.', 'error'); return; }
+  const inm = DB_INMUEBLES.find(x => x.id === inmuebleId);
+  if (!inm) return;
+  const suyas = DB_PUBLICACIONES.filter(x => x.inmueble_id === inmuebleId);
+  const op = operacion || suyas[0]?.operacion || 'venta';
+  const pub = suyas.find(x => x.operacion === op);
+  const v = pub || {
+    titulo: [inm.tipo, inm.localidad ? 'en ' + inm.localidad : ''].filter(Boolean).join(' '),
+    tipo: inm.tipo, localidad: inm.localidad, direccion: direccionPublica(inm),
+    moneda: op === 'venta' ? 'USD' : 'ARS', estado: 'disponible', publicado: false, fotos: []
+  };
+  window._pub = { inmuebleId, id: pub?.id || null, originales: [...(pub?.fotos || [])], fotos: (pub?.fotos || []).map(ruta => ({ ruta })) };
+
+  const esc = t => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const num = n => n === null || n === undefined ? '' : Number(n).toLocaleString('es-AR', { maximumFractionDigits: 2 });
+  const opciones = (lista, elegido) => lista.map(([valor, rotulo]) => `<option value="${esc(valor)}"${valor === elegido ? ' selected' : ''}>${esc(rotulo)}</option>`).join('');
+  const estiloCampo = 'margin-top:4px;width:100%;padding:8px;border:1.5px solid var(--border);border-radius:8px;font-family:inherit';
+  const campo = (id, rotulo, valor, extra = '') => `<div class="form-group" style="margin:0"><label>${rotulo}</label><input id="pub-${id}" type="text" value="${esc(valor)}" style="${estiloCampo}" ${extra}></div>`;
+  const lista = (id, rotulo, valores, elegido, extra = '') => `<div class="form-group" style="margin:0"><label>${rotulo}</label><select id="pub-${id}" style="${estiloCampo}" ${extra}>${opciones(valores, elegido)}</select></div>`;
+  const casilla = (id, rotulo, marcada) => `<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:0.9rem"><input type="checkbox" id="pub-${id}"${marcada ? ' checked' : ''} style="width:16px;height:16px">${rotulo}</label>`;
+  const fila = contenido => `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:0.8rem;margin-bottom:0.8rem">${contenido}</div>`;
+  const tipos = ['Casa/Habitación','Departamento','Local Comercial','Galpón/Depósito','Cochera/Garaje','Granja/Quinta','Consultorio','Terreno','Campo','Otro'];
+
+  document.getElementById('modal-title').textContent = 'Publicar en la web';
+  document.getElementById('modal-subtitle').textContent = formatDireccion(inm);
+  document.getElementById('modal-overlay').dataset.contratoId = '';
+  document.getElementById('modal-body').innerHTML =
+    fila(lista('operacion', 'Operación', [['venta', 'En venta'], ['alquiler', 'En alquiler']], op, `onchange="abrirPublicacion(${inmuebleId}, this.value)"`) +
+         lista('tipo', 'Tipo', [['', '-- Seleccioná --'], ...tipos.map(t => [t, t])], v.tipo || '') +
+         lista('estado', 'Estado', [['disponible', 'Disponible'], ['reservada', 'Reservada'], ['vendida', 'Vendida'], ['alquilada', 'Alquilada']], v.estado)) +
+    `<div style="margin-bottom:0.8rem">${campo('titulo', 'Título', v.titulo, 'placeholder="Ej: Casa de 3 dormitorios con patio"')}</div>` +
+    fila(campo('direccion', 'Dirección (se muestra al público)', v.direccion) + campo('localidad', 'Localidad', v.localidad)) +
+    fila(campo('precio', 'Precio (vacío = "Consultar")', num(v.precio), 'inputmode="decimal" placeholder="Consultar"') +
+         lista('moneda', 'Moneda', [['USD', 'Dólares (US$)'], ['ARS', 'Pesos ($)']], v.moneda)) +
+    fila(campo('dormitorios', 'Dormitorios', num(v.dormitorios), 'inputmode="numeric"') + campo('banos', 'Baños', num(v.banos), 'inputmode="numeric"') +
+         campo('sup_cubierta', 'Sup. cubierta (m²)', num(v.sup_cubierta), 'inputmode="decimal"') + campo('sup_terreno', 'Terreno (m²)', num(v.sup_terreno), 'inputmode="decimal"')) +
+    `<div style="margin-bottom:0.8rem">${casilla('cochera', 'Tiene cochera', v.cochera)}</div>` +
+    `<div class="form-group" style="margin-bottom:0.8rem"><label>Descripción (se muestra al público)</label><textarea id="pub-descripcion" rows="4" style="${estiloCampo};resize:vertical">${esc(v.descripcion)}</textarea></div>` +
+    `<div style="margin-bottom:0.8rem">${campo('video_url', 'Video de YouTube (opcional)', v.video_url, 'placeholder="Pegá el enlace"')}</div>` +
+    `<div class="form-group" style="margin-bottom:0.8rem"><label>Fotos (la primera es la portada)</label>
+       <input type="file" accept="image/*" multiple onchange="agregarFotosPublicacion(this)" style="margin-top:4px">
+       <div id="pub-fotos" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"></div></div>` +
+    `<div style="display:flex;flex-wrap:wrap;gap:1.2rem;padding:0.8rem;background:var(--cream);border-radius:8px;margin-bottom:1rem">
+       ${casilla('publicado', '<strong>Visible en la web</strong>', v.publicado)}${casilla('destacada', 'Destacada en el inicio', v.destacada)}</div>` +
+    `<div class="form-actions">
+       <button class="btn btn-secondary" onclick="closeModal()">Cancelar</button>
+       ${pub ? `<button class="btn btn-secondary" style="color:var(--accent);border-color:var(--accent)" onclick="eliminarPublicacion(${pub.id})">🗑 Eliminar publicación</button>` : ''}
+       <button class="btn btn-primary" id="pub-guardar" onclick="guardarPublicacion()">💾 Guardar</button>
+     </div>`;
+  document.getElementById('modal-overlay').classList.add('open');
+  pintarFotosPublicacion();
+}
+
+function pintarFotosPublicacion() {
+  const cont = document.getElementById('pub-fotos');
+  const fotos = window._pub?.fotos || [];
+  if (!cont) return;
+  const boton = (accion, rotulo, ayuda) => `<button type="button" title="${ayuda}" onclick="${accion}" style="border:1px solid var(--border);background:white;border-radius:4px;cursor:pointer;padding:1px 8px">${rotulo}</button>`;
+  cont.innerHTML = fotos.length ? fotos.map((f, i) => `
+    <div style="width:120px">
+      <img src="${f.vista || urlFotoPublica(f.ruta)}" alt="Foto ${i + 1}" style="width:120px;height:90px;object-fit:cover;border-radius:8px;border:2px solid ${i === 0 ? 'var(--green)' : 'var(--border)'}">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;font-size:0.72rem">
+        ${boton(`moverFotoPublicacion(${i},-1)`, '‹', 'Mover antes')}<span style="color:#888">${i === 0 ? 'Portada' : i + 1}</span>${boton(`moverFotoPublicacion(${i},1)`, '›', 'Mover después')}${boton(`quitarFotoPublicacion(${i})`, '✕', 'Quitar')}
+      </div>
+    </div>`).join('') : '<span style="font-size:0.82rem;color:#888">Todavía no hay fotos.</span>';
+}
+
+function agregarFotosPublicacion(input) {
+  for (const archivo of input.files) window._pub.fotos.push({ archivo, vista: URL.createObjectURL(archivo) });
+  input.value = '';
+  pintarFotosPublicacion();
+}
+function moverFotoPublicacion(i, paso) {
+  const fotos = window._pub.fotos, j = i + paso;
+  if (j < 0 || j >= fotos.length) return;
+  [fotos[i], fotos[j]] = [fotos[j], fotos[i]];
+  pintarFotosPublicacion();
+}
+function quitarFotoPublicacion(i) { window._pub.fotos.splice(i, 1); pintarFotosPublicacion(); }
+
+async function guardarPublicacion() {
+  const pub = window._pub;
+  const valor = id => document.getElementById('pub-' + id)?.value;
+  const marcada = id => !!document.getElementById('pub-' + id)?.checked;
+  const f = {};
+  ['operacion','tipo','estado','titulo','direccion','localidad','precio','moneda','dormitorios','banos','sup_cubierta','sup_terreno','descripcion','video_url'].forEach(id => f[id] = valor(id));
+  ['cochera','publicado','destacada'].forEach(id => f[id] = marcada(id));
+  const { datos, error } = armarPublicacion(f);
+  if (error) { toast(error, 'error'); return; }
+  if (datos.publicado && !pub.fotos.length && !confirm('La publicación no tiene fotos. ¿Publicarla igual?')) return;
+
+  const boton = document.getElementById('pub-guardar');
+  if (boton) boton.disabled = true;
+  const subidas = [];
+  try {
+    const rutas = [];
+    const nuevas = pub.fotos.filter(x => x.archivo).length;
+    for (const foto of pub.fotos) {
+      if (foto.ruta) { rutas.push(foto.ruta); continue; }
+      if (boton) boton.textContent = `Subiendo foto ${subidas.length + 1} de ${nuevas}…`;
+      const ruta = await subirFotoPublicacion(pub.inmuebleId, await achicarFoto(foto.archivo));
+      subidas.push(ruta); rutas.push(ruta);
+    }
+    const fila = { ...datos, inmueble_id: pub.inmuebleId, fotos: rutas, actualizado: new Date().toISOString() };
+    if (pub.id) await sbPatch('publicaciones', pub.id, fila);
+    else await sbPost('publicaciones', fila);
+  } catch(e) {
+    await borrarFotosPublicacion(subidas); // no dejar fotos sueltas si no se pudo guardar
+    if (boton) { boton.disabled = false; boton.textContent = '💾 Guardar'; }
+    toast('No se guardó: ' + e.message, 'error');
+    return;
+  }
+  await borrarFotosPublicacion(pub.originales.filter(r => !pub.fotos.some(x => x.ruta === r)));
+  await cargarPublicaciones();
+  toast(datos.publicado ? 'Publicación guardada y visible ✓' : 'Publicación guardada (todavía no visible) ✓');
+  closeModal();
+  renderInmuebles();
+}
+
+async function eliminarPublicacion(id) {
+  const pub = (DB_PUBLICACIONES || []).find(x => x.id === id);
+  if (!pub || !confirm(`¿Eliminar la publicación "${pub.titulo}" y sus fotos?\n\nDeja de verse en la web. El inmueble no se toca. No se puede deshacer.`)) return;
+  try {
+    await sbDelete('publicaciones', id);
+    await borrarFotosPublicacion(pub.fotos || []);
+    await cargarPublicaciones();
+    toast('Publicación eliminada ✓');
+    closeModal();
+    renderInmuebles();
+  } catch(e) { toast('Error: ' + e.message, 'error'); }
+}
+
 function renderInmuebles() {
+  if (!_pubIntentada) cargarPublicaciones().then(renderInmuebles);
   const q = (document.getElementById('inmuebles-search')?.value||'').toLowerCase();
   const lista = DB_INMUEBLES.filter(inm => {
     if (!q) return true;
@@ -19047,7 +19284,7 @@ function renderInmuebles() {
         '<td style="padding:7px 10px">' + (inm.tipo||'—') + '</td>' +
         '<td style="padding:7px 10px;color:#888;font-size:0.82rem">' + (inm.descripcion||'—') + '</td>' +
         '<td style="padding:7px 10px;max-width:280px">' + tagsHtml + '</td>' +
-        '<td style="padding:7px 10px"><button class="btn btn-secondary" style="font-size:0.75rem;padding:4px 10px" onclick="abrirEditarInmueble(' + inm.id + ')">✏ Editar</button></td>' +
+        '<td style="padding:7px 10px;white-space:nowrap">' + botonPublicacion(inm.id) + '<button class="btn btn-secondary" style="font-size:0.75rem;padding:4px 10px" onclick="abrirEditarInmueble(' + inm.id + ')">✏ Editar</button></td>' +
         '</tr>';
     }).join('') +
     '</tbody></table></div>';
@@ -19172,7 +19409,7 @@ async function confirmarEliminarInmueble(id) {
   if (nContratos > 0) { toast('No se puede eliminar — tiene ' + nContratos + ' contrato/s asociado/s', 'error'); return; }
   if (!confirm('¿Eliminar este inmueble?')) return;
   try { await sbDelete('inmuebles', id); toast('Inmueble eliminado ✓'); await loadAll(); closeModal(); renderInmuebles(); }
-  catch(e) { toast('Error: ' + e.message, 'error'); }
+  catch(e) { toast(/publicaciones/.test(e.message) ? 'No se puede eliminar: tiene una publicación web. Eliminá primero la publicación.' : 'Error: ' + e.message, 'error'); }
 }
 
 function limpiarInmueble() {
@@ -19537,6 +19774,7 @@ function tablasBackup() {
     ['consorcios', 'Consorcios'], ['consorcio_contratos', 'Consorcio - contratos'], ['consorcio_gastos', 'Consorcio - gastos'], ['consorcio_pagos', 'Consorcio - pagos'],
     ['noticias_portal', 'Noticias del portal'], ['usuarios', 'Usuarios'], ['auditoria', 'Auditoría'],
     ['contrato_honorarios', 'Honorarios (viejo)', true], ['pagos_gastos_inicio', 'Gastos inicio (viejo)', true],
+    ['publicaciones', 'Publicaciones web', true],
   ];
 }
 
