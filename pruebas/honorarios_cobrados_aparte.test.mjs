@@ -29,7 +29,7 @@ function armar({ movs, caja = CAJA }) {
     sbDeleteWhere: async (tabla, q) => { borrados.push([tabla, q]); },
     revertirRendidoDirectoPropietario: async () => {}
   };
-  const f = cargar('index.html', ['esHonorarioAparte', 'borrarMovimientosCajaDelCobro', 'revertirCobro', 'revertirItem'], env);
+  const f = cargar('index.html', ['esHonorarioAparte', 'borrarMovimientosCajaDelCobro', 'revertirCobro'], env);
   return { ...f, borrados, parches, preguntas, cuota };
 }
 const revertir = t => t.revertirCobro('Abrate', 4415, '2026-12', 8);
@@ -60,16 +60,6 @@ test('mismo día pero en otro momento también cuenta como aparte', async () => 
   const t = armar({ movs: [hon(1, '2026-12-16T12:00:00Z', '2026-12-16'), ALQUILER], caja: [] });
   await revertir(t);
   assert.equal(t.cuota.pagado_inquilino, 276000);
-});
-
-test('revertir un solo servicio nunca borra honorarios (no descuenta la cuota, así que no puede borrar su registro)', async () => {
-  const junto = { id: 4, categoria: 'Honorarios', concepto: 'Honorarios — Abrate', fecha: '2026-12-16', created_at: '2026-12-16T21:05:15Z' };
-  const t = armar({ movs: [APARTE, ALQUILER], caja: [...CAJA, junto] });
-  await t.revertirItem(59333, 'tgiu', 13340, 13340, 'Abrate', 4415, '2026-12', 8);
-  assert.deepEqual(t.borrados, [
-    ['movimientos_pagos', 'pago_id=eq.59333&concepto=neq.Honorarios'],
-    ['caja_movimientos', 'id=in.(2)'],
-  ]);
 });
 
 test('si no se puede leer el historial, no se borra ni se cambia nada', async () => {

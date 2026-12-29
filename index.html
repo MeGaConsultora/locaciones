@@ -1707,12 +1707,11 @@ function esHonorarioAparte(honorario, otros) {
     ? Math.abs(new Date(honorario.created_at) - new Date(o.created_at)) < 120000
     : honorario.fecha === o.fecha);
 }
-// conservar: 'todos' deja todos los honorarios del cobro; una lista deja los de esos movimientos.
+// conservar: movimientos de honorarios cobrados aparte, cuya Caja no se toca.
 async function borrarMovimientosCajaDelCobro(pagoId, conservar = []) {
   const movs = await sbGet('caja_movimientos', `pago_id=eq.${pagoId}&select=*`);
   const seConserva = m => {
     if (m.categoria !== 'Honorarios') return false;
-    if (conservar === 'todos') return true;
     if (!String(m.concepto || '').startsWith('Honorarios')) return false; // comisiones: se borran como siempre
     return conservar.some(h => (h.created_at && m.created_at)
       ? Math.abs(new Date(h.created_at) - new Date(m.created_at)) < 120000
@@ -8364,9 +8363,90 @@ async function revertirRendidoDirectoPropietario(pagoId, soloItem = null) {
   } catch(e) { console.warn('No se pudo deshacer el rendido directo al propietario:', e); }
 }
 
+// Qué hay que sacar del historial y de la Caja al revertir UN ítem (Alquiler, TGIU…) de un cobro.
+// El resto del cobro queda como está (antes se borraba el historial y la Caja de todo el mes).
+function planRevertirItem(movs, caja, label, claveRendido) {
+  const leer = t => { try { return JSON.parse(t || 'null'); } catch(e) { return null; } };
+  const plan = { historialBorrar: [], historialCambios: [], cajaBorrar: [], cajaCambios: [], descuentoCaja: 0, sinRegistro: true };
+  const esCascada = m => String(m.concepto||'').startsWith('Excedente');
+  const conItems = movs.filter(m => m.concepto !== 'Honorarios' && m.concepto !== 'RendidoDirectoPropietario');
+  const cobros = conItems.filter(m => !esCascada(m));
+  // El cobro grabado en la misma operación que x (se graban con segundos de diferencia)
+  const suCobro = x => {
+    let mejor = null, distancia = Infinity;
+    for (const m of cobros) {
+      const d = (x.created_at && m.created_at) ? Math.abs(new Date(x.created_at) - new Date(m.created_at))
+        : (x.fecha === m.fecha ? 0 : Infinity);
+      if (d < distancia) { mejor = m; distancia = d; }
+    }
+    return distancia < 120000 ? mejor : null;
+  };
+
+  // Lo cobrado directo al propietario nunca entró a Caja
+  const directoPorCobro = new Map();
+  for (const d of movs.filter(m => m.concepto === 'RendidoDirectoPropietario')) {
+    const data = leer(d.items);
+    const monto = parseFloat(data?.porItem?.[claveRendido]) || 0;
+    if (monto <= 0) continue;
+    plan.sinRegistro = false;
+    const cobro = suCobro(d);
+    if (cobro) directoPorCobro.set(cobro, redondear2((directoPorCobro.get(cobro) || 0) + monto));
+    delete data.porItem[claveRendido];
+    if (data.porItemConPersona) delete data.porItemConPersona[claveRendido];
+    if (claveRendido === 'alquiler') data.comisionAgregada = 0;
+    if (!Object.keys(data.porItem).length) plan.historialBorrar.push(d.id);
+    else plan.historialCambios.push({ id: d.id, cambios: { items: JSON.stringify(data), monto: redondear2(Math.max(0, (parseFloat(d.monto)||0) - monto)) } });
+  }
+
+  for (const m of conItems) {
+    const items = leer(m.items);
+    if (!Array.isArray(items)) continue;
+    const i = items.findIndex(it => it.label === label); // el servicio va antes que los extras
+    if (i < 0) continue;
+    plan.sinRegistro = false;
+    const monto = parseFloat(items[i].monto) || 0;
+    const resto = items.filter((_, k) => k !== i);
+    if (!resto.length) plan.historialBorrar.push(m.id);
+    else {
+      const cambios = { items: JSON.stringify(resto), monto: redondear2(Math.max(0, (parseFloat(m.monto)||0) - monto)) };
+      if (m.concepto === items.map(it => it.label).join(', ')) cambios.concepto = resto.map(it => it.label).join(', ');
+      plan.historialCambios.push({ id: m.id, cambios });
+    }
+    if (esCascada(m)) continue; // esa plata entró a Caja con el cobro de otro mes
+
+    const filas = caja.filter(f => f.categoria === 'Cobro alquiler' && suCobro(f) === m);
+    const enCaja = redondear2(filas.reduce((s, f) => s + (parseFloat(f.monto)||0), 0));
+    const sacar = Math.min(redondear2(Math.max(0, monto - (directoPorCobro.get(m) || 0))), enCaja);
+    if (sacar <= 0.004) continue;
+    plan.descuentoCaja = redondear2(plan.descuentoCaja + sacar);
+    // Repartido entre las cuentas en la misma proporción en que entró
+    let falta = sacar;
+    filas.forEach((f, k) => {
+      const parte = k === filas.length - 1 ? falta : redondear2((parseFloat(f.monto)||0) * sacar / enCaja);
+      falta = redondear2(falta - parte);
+      const nuevo = redondear2((parseFloat(f.monto)||0) - parte);
+      if (nuevo <= 0.004) { plan.cajaBorrar.push(f.id); return; }
+      const cambios = { monto: nuevo };
+      const corte = String(f.concepto||'').indexOf(' — ');
+      if (corte >= 0) cambios.concepto = (resto.map(it => it.label).join(', ') || 'Cobro') + f.concepto.slice(corte);
+      plan.cajaCambios.push({ id: f.id, cambios });
+    });
+  }
+  return plan;
+}
+
 async function revertirItem(pagoId, itemId, montoPagado, montoTotal, hoja, contratoId, mesKey, comisionPct) {
-  if (!confirm(`¿Revertir el pago de ${itemId} ($${formatMoney(montoPagado)})?`)) return;
+  const etiqueta = { alquiler:'Alquiler', epe:'EPE', agua:'Agua', tgiu:'TGIU', seguro:'Seguro', internet:'Internet', expensas:'Expensas' }[itemId] || itemId;
   try {
+    // Se lee primero: si falla, no se toca nada
+    const movs = await sbGet('movimientos_pagos', `pago_id=eq.${pagoId}&select=*`);
+    const caja = await sbGet('caja_movimientos', `pago_id=eq.${pagoId}&select=*`);
+    const plan = planRevertirItem(movs, caja, etiqueta, _claveRendidoParaItem(contratoId, itemId));
+    const avisoCaja = plan.sinRegistro
+      ? '⚠ No hay registro de este cobro en el historial: la Caja NO se modifica, revisala a mano.'
+      : (plan.descuentoCaja > 0.004 ? `En Caja se descuentan ${formatMoney(plan.descuentoCaja)}.` : 'La Caja no se modifica.') + ' El resto del cobro queda como está.';
+    if (!confirm(`¿Revertir el pago de ${etiqueta} (${formatMoney(montoPagado)})?\n\n${avisoCaja}`)) return;
+
     const patch = { [`pagado_${itemId}`]: 0 };
     // Also reduce pagado_importe
     const pagoRev = DB.pagos.find(x => x.id == pagoId);
@@ -8389,9 +8469,15 @@ async function revertirItem(pagoId, itemId, montoPagado, montoTotal, hoja, contr
     // se vuelve a sumar sobre lo viejo (eso duplicó el alquiler rendido de
     // Bertolino-Rodríguez).
     await revertirRendidoDirectoPropietario(parseInt(pagoId), itemId);
-    try { await sbDeleteWhere('movimientos_pagos', `pago_id=eq.${pagoId}&concepto=neq.Honorarios`); } catch(e) {}
-    try { await borrarMovimientosCajaDelCobro(pagoId, 'todos'); } catch(e) {}
-    toast(`${itemId} revertido ✓`);
+    try {
+      for (const x of plan.historialCambios) await sbPatch('movimientos_pagos', x.id, x.cambios);
+      if (plan.historialBorrar.length) await sbDeleteWhere('movimientos_pagos', `id=in.(${plan.historialBorrar.join(',')})`);
+      for (const x of plan.cajaCambios) await sbPatch('caja_movimientos', x.id, x.cambios);
+      if (plan.cajaBorrar.length) await sbDeleteWhere('caja_movimientos', `id=in.(${plan.cajaBorrar.join(',')})`);
+      toast(`${etiqueta} revertido ✓`);
+    } catch(e) {
+      toast(`⚠️ ${etiqueta} se revirtió, pero NO se pudo actualizar el historial o la Caja. Revisá este mes: ${e.message}`, 'error');
+    }
     const c = DB.contratos.find(x => x.id === contratoId);
     if (c) {
       await recargarGrilla(c);
@@ -8578,7 +8664,7 @@ async function revertirCobro(hoja, contratoId, mesKey, comisionPct) {
 
     const avisoAparte = honAparte.length
       ? '\n\nLos honorarios cobrados aparte NO se tocan (' +
-        honAparte.map(m => `${formatDate(m.fecha)}: ${formatMoney(m.monto)}`).join(', ') +
+        honAparte.map(m => `${formatDate(m.fecha, true)}: ${formatMoney(m.monto)}`).join(', ') +
         '). Para revertirlos usá su propio botón ↩.'
       : '';
     if (!confirm('¿Revertir el cobro de este mes? El saldo volverá al total original.' + avisoAparte)) return;
