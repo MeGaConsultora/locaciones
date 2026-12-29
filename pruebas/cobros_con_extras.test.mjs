@@ -115,9 +115,10 @@ function armarRevertirACuenta(p, acepta = true) {
   const env = {
     DB: { pagos: [p] }, formatMoney, toast() {}, loadAll: async () => {}, editarMesConSolapa: async () => {},
     confirm: t => { preguntas.push(t); return acepta; },
+    sbGet: async () => [], sbDeleteWhere: async () => {},
     sbPatch: async (tabla, id, cambios) => { parches.push([tabla, id, cambios]); }
   };
-  const { revertirPagoACuenta } = cargar('index.html', [...REDONDEAR, 'revertirPagoACuenta'], env);
+  const { revertirPagoACuenta } = cargar('index.html', [...REDONDEAR, 'planRevertir', 'leerCobroParaRevertir', 'etiquetaExtra', 'avisoRevertir', 'aplicarPlanRevertir', 'revertirPagoACuenta'], env);
   return { revertirPagoACuenta, parches, preguntas };
 }
 const conPagado = { id: 1, total: 345252.25, saldo: 245252.25, pagado: 'PARCIAL', pagado_importe: 100000 };

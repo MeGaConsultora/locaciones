@@ -7265,7 +7265,7 @@ function _rendidoFecha(entry) {
 // agua), no hay forma de saber a cuál corresponde un monto agregado —
 // se usa sumId=0 como mejor esfuerzo.
 function _claveRendidoParaItem(contratoId, item) {
-  if (item === 'alquiler') return 'alquiler';
+  if (item === 'alquiler' || String(item).startsWith('extra-')) return item;
   const sumsDelTipo = (DB_SUMINISTROS||[]).filter(s => parseInt(s.contrato_id) === parseInt(contratoId) && s.tipo === item);
   const sumId = sumsDelTipo.length === 1 ? sumsDelTipo[0].id : 0;
   return `srv-${item}-${sumId}`;
@@ -8238,13 +8238,18 @@ async function revertirPagoACuenta(pagoId, hoja, contratoId, mesKey, comisionPct
   if (!p) return;
   const pagadoActual = Math.max(0, p.pagado_importe || (p.total||0) - (p.saldo||0));
   const yaAbonado = montoACuenta === null ? pagadoActual : Math.min(pagadoActual, montoACuenta);
-  if (!confirm(`¿Revertir el pago a cuenta de ${formatMoney(yaAbonado)}?\n\nEl saldo volverá al total completo.`)) return;
   try {
+    const { movs, caja } = await leerCobroParaRevertir(pagoId);
+    // Los extras ya cobrados tienen su propio botón: su plata no se toca
+    const extras = await sbGet('pagos_extras', `pago_id=eq.${pagoId}&cobrado=eq.true&select=concepto,a_cargo_de`);
+    const protegidos = new Set(extras.filter(e => e.a_cargo_de !== 'propietario').map(e => etiquetaExtra(e.concepto)));
+    const plan = planRevertir(movs, caja, { monto: yaAbonado, tambien: label => !protegidos.has(label) });
+    if (!confirm(`¿Revertir el pago a cuenta de ${formatMoney(yaAbonado)}?\n\nEl saldo volverá al total completo.\n${avisoRevertir(plan)}`)) return;
     const nuevoPagado = redondear2(Math.max(0, pagadoActual - yaAbonado));
     await sbPatch('pagos', parseInt(pagoId), nuevoPagado > 0.004
       ? { pagado_importe: nuevoPagado, pagado: 'PARCIAL', saldo: redondear2(Math.max(0, (p.total||0) - nuevoPagado)) }
       : { pagado_importe: 0, pagado: 'NO', saldo: p.total });
-    toast('Pago a cuenta revertido ✓');
+    await aplicarPlanRevertir(plan, 'Pago a cuenta');
     await loadAll();
     await editarMesConSolapa(hoja, contratoId, mesKey, 's2');
   } catch(e) { toast('Error: '+e.message, 'error'); }
@@ -8256,11 +8261,25 @@ async function revertirPagoACuenta(pagoId, hoja, contratoId, mesKey, comisionPct
 // pagado_xxx propio del extra: se ajusta directo pagado_importe/saldo por el
 // monto (con signo) de este extra puntual.
 async function revertirExtraCubierto(pagoId, extraId, montoConSigno, hoja, contratoId, mesKey, comisionPct) {
-  if (!confirm(`¿Revertir este extra como cobrado? ($${formatMoney(Math.abs(montoConSigno))})`)) return;
   try {
     const existing = await sbGet('pagos', `id=eq.${pagoId}&limit=1`);
     if (!existing.length) return;
     const p = existing[0];
+    // Un descuento (crédito) no movió plata: no se toca la Caja
+    let plan = null, nombre = 'Extra';
+    if (montoConSigno > 0) {
+      const { movs, caja } = await leerCobroParaRevertir(pagoId);
+      const extras = await sbGet('pagos_extras', `pago_id=eq.${pagoId}&select=*`);
+      const extra = extras.find(e => e.id == extraId);
+      nombre = etiquetaExtra(extra?.concepto);
+      // Lo que no figure con el nombre del extra entró "a cuenta": no se toca lo de servicios ni otros extras
+      const protegidos = new Set(['Alquiler','EPE','Agua','TGIU','Seguro','Internet','Expensas',
+        ...extras.filter(e => e.id != extraId && e.cobrado && e.a_cargo_de !== 'propietario').map(e => etiquetaExtra(e.concepto))]);
+      if (nombre !== 'Interés punitorio') protegidos.add('Interés punitorio');
+      plan = planRevertir(movs, caja, { etiqueta: nombre, monto: montoConSigno, tambien: label => !protegidos.has(label), claveRendido: `extra-${extraId}` });
+    }
+    const aviso = plan ? avisoRevertir(plan) : 'La Caja no se modifica.';
+    if (!confirm(`¿Revertir este extra como cobrado? (${formatMoney(Math.abs(montoConSigno))})\n\n${aviso}`)) return;
     const nuevoPagado = Math.max(0, Math.round(((p.pagado_importe||0) - montoConSigno) * 100) / 100);
     const nuevoSaldo = Math.round(Math.max(0, (p.total||0) - nuevoPagado) * 100) / 100;
     const patch = {
@@ -8272,7 +8291,10 @@ async function revertirExtraCubierto(pagoId, extraId, montoConSigno, hoja, contr
     // Sacarle la marca de "cobrado" al extra — si no, quedaría excluido de
     // los pendientes en "Ingresar Pago" a pesar de haberle revertido el pago.
     try { await sbPatch('pagos_extras', extraId, { cobrado: false }); } catch(e) {}
-    toast('Extra revertido ✓');
+    if (plan) {
+      await revertirRendidoDirectoPropietario(parseInt(pagoId), `extra-${extraId}`);
+      await aplicarPlanRevertir(plan, nombre);
+    } else toast('Extra revertido ✓');
     const c = DB.contratos.find(x => x.id === contratoId);
     if (c) {
       await recargarGrilla(c);
@@ -8363,11 +8385,16 @@ async function revertirRendidoDirectoPropietario(pagoId, soloItem = null) {
   } catch(e) { console.warn('No se pudo deshacer el rendido directo al propietario:', e); }
 }
 
-// Qué hay que sacar del historial y de la Caja al revertir UN ítem (Alquiler, TGIU…) de un cobro.
-// El resto del cobro queda como está (antes se borraba el historial y la Caja de todo el mes).
-function planRevertirItem(movs, caja, label, claveRendido) {
+// Qué hay que sacar del historial y de la Caja al revertir UNA parte de un cobro (un servicio, un extra o un
+// pago a cuenta). El resto del cobro queda como está (antes se borraba todo el mes, o no se tocaba la Caja).
+// opciones: etiqueta = nombre del ítem en el historial · monto = cuánto revertir (sin indicarlo, el ítem entero)
+// · tambien(label) = de qué otros ítems sacar lo que falte (la plata que entró "a cuenta") · claveRendido
+function planRevertir(movs, caja, opciones) {
+  const etiqueta = opciones.etiqueta, claveRendido = opciones.claveRendido;
+  const tambien = opciones.tambien || (() => false);
+  const tope = opciones.monto === undefined ? Infinity : opciones.monto;
   const leer = t => { try { return JSON.parse(t || 'null'); } catch(e) { return null; } };
-  const plan = { historialBorrar: [], historialCambios: [], cajaBorrar: [], cajaCambios: [], descuentoCaja: 0, sinRegistro: true };
+  const plan = { historialBorrar: [], historialCambios: [], cajaBorrar: [], cajaCambios: [], descuentoCaja: 0, sinRegistro: true, faltaRastro: 0 };
   const esCascada = m => String(m.concepto||'').startsWith('Excedente');
   const conItems = movs.filter(m => m.concepto !== 'Honorarios' && m.concepto !== 'RendidoDirectoPropietario');
   const cobros = conItems.filter(m => !esCascada(m));
@@ -8398,32 +8425,51 @@ function planRevertirItem(movs, caja, label, claveRendido) {
     else plan.historialCambios.push({ id: d.id, cambios: { items: JSON.stringify(data), monto: redondear2(Math.max(0, (parseFloat(d.monto)||0) - monto)) } });
   }
 
-  for (const m of conItems) {
-    const items = leer(m.items);
-    if (!Array.isArray(items)) continue;
-    const i = items.findIndex(it => it.label === label); // el servicio va antes que los extras
-    if (i < 0) continue;
+  // De qué operaciones sale: primero las más nuevas
+  const trabajo = conItems.map(m => ({ m, items: leer(m.items), sacado: 0, quitar: new Set() }))
+    .filter(w => Array.isArray(w.items))
+    .sort((a, b) => String(b.m.created_at || b.m.fecha).localeCompare(String(a.m.created_at || a.m.fecha)));
+  const originales = new Map(trabajo.map(w => [w, w.items.map(it => it.label).join(', ')]));
+  let falta = tope;
+  const sacar = (w, i) => {
+    const valor = parseFloat(w.items[i].monto) || 0;
+    const parte = Math.min(valor, falta);
+    if (parte <= 0.004) return;
+    w.items[i] = { ...w.items[i], monto: redondear2(valor - parte) };
+    if (w.items[i].monto <= 0.004) w.quitar.add(i);
+    w.sacado = redondear2(w.sacado + parte);
+    falta = redondear2(falta - parte);
+  };
+  for (const w of trabajo) {
+    const i = w.items.findIndex(it => it.label === etiqueta); // el servicio va antes que los extras
+    if (i >= 0) sacar(w, i);
+  }
+  for (const w of trabajo) w.items.forEach((it, i) => { if (it.label !== etiqueta && tambien(it.label)) sacar(w, i); });
+  if (tope !== Infinity) plan.faltaRastro = Math.max(0, falta);
+
+  for (const w of trabajo) {
+    if (w.sacado <= 0.004) continue;
     plan.sinRegistro = false;
-    const monto = parseFloat(items[i].monto) || 0;
-    const resto = items.filter((_, k) => k !== i);
+    const m = w.m;
+    const resto = w.items.filter((_, i) => !w.quitar.has(i));
     if (!resto.length) plan.historialBorrar.push(m.id);
     else {
-      const cambios = { items: JSON.stringify(resto), monto: redondear2(Math.max(0, (parseFloat(m.monto)||0) - monto)) };
-      if (m.concepto === items.map(it => it.label).join(', ')) cambios.concepto = resto.map(it => it.label).join(', ');
+      const cambios = { items: JSON.stringify(resto), monto: redondear2(Math.max(0, (parseFloat(m.monto)||0) - w.sacado)) };
+      if (m.concepto === originales.get(w)) cambios.concepto = resto.map(it => it.label).join(', ');
       plan.historialCambios.push({ id: m.id, cambios });
     }
     if (esCascada(m)) continue; // esa plata entró a Caja con el cobro de otro mes
 
     const filas = caja.filter(f => f.categoria === 'Cobro alquiler' && suCobro(f) === m);
     const enCaja = redondear2(filas.reduce((s, f) => s + (parseFloat(f.monto)||0), 0));
-    const sacar = Math.min(redondear2(Math.max(0, monto - (directoPorCobro.get(m) || 0))), enCaja);
-    if (sacar <= 0.004) continue;
-    plan.descuentoCaja = redondear2(plan.descuentoCaja + sacar);
+    const sale = Math.min(redondear2(Math.max(0, w.sacado - (directoPorCobro.get(m) || 0))), enCaja);
+    if (sale <= 0.004) continue;
+    plan.descuentoCaja = redondear2(plan.descuentoCaja + sale);
     // Repartido entre las cuentas en la misma proporción en que entró
-    let falta = sacar;
+    let queda = sale;
     filas.forEach((f, k) => {
-      const parte = k === filas.length - 1 ? falta : redondear2((parseFloat(f.monto)||0) * sacar / enCaja);
-      falta = redondear2(falta - parte);
+      const parte = k === filas.length - 1 ? queda : redondear2((parseFloat(f.monto)||0) * sale / enCaja);
+      queda = redondear2(queda - parte);
       const nuevo = redondear2((parseFloat(f.monto)||0) - parte);
       if (nuevo <= 0.004) { plan.cajaBorrar.push(f.id); return; }
       const cambios = { monto: nuevo };
@@ -8435,17 +8481,41 @@ function planRevertirItem(movs, caja, label, claveRendido) {
   return plan;
 }
 
+// Se lee ANTES de tocar nada: si falla, no se revierte a medias
+async function leerCobroParaRevertir(pagoId) {
+  return {
+    movs: await sbGet('movimientos_pagos', `pago_id=eq.${pagoId}&select=*`),
+    caja: await sbGet('caja_movimientos', `pago_id=eq.${pagoId}&select=*`)
+  };
+}
+// Nombre con el que un extra queda en el historial (igual que nombreExtraDeLabel en el cobro)
+function etiquetaExtra(concepto) {
+  return String(concepto || 'Extra').replace(/\s+/g, ' ').trim() || 'Extra';
+}
+function avisoRevertir(plan) {
+  if (plan.sinRegistro) return '⚠ No hay registro de este cobro en el historial: la Caja NO se modifica, revisala a mano.';
+  let t = plan.descuentoCaja > 0.004 ? `En Caja se descuentan ${formatMoney(plan.descuentoCaja)}.` : 'La Caja no se modifica.';
+  if (plan.faltaRastro > 0.004) t += `\n⚠ No hay registro en el historial de ${formatMoney(plan.faltaRastro)}: por ese importe la Caja no se modifica, revisala a mano.`;
+  return t;
+}
+async function aplicarPlanRevertir(plan, nombre) {
+  try {
+    for (const x of plan.historialCambios) await sbPatch('movimientos_pagos', x.id, x.cambios);
+    if (plan.historialBorrar.length) await sbDeleteWhere('movimientos_pagos', `id=in.(${plan.historialBorrar.join(',')})`);
+    for (const x of plan.cajaCambios) await sbPatch('caja_movimientos', x.id, x.cambios);
+    if (plan.cajaBorrar.length) await sbDeleteWhere('caja_movimientos', `id=in.(${plan.cajaBorrar.join(',')})`);
+    toast(`${nombre} revertido ✓`);
+  } catch(e) {
+    toast(`⚠️ ${nombre} se revirtió, pero NO se pudo actualizar el historial o la Caja. Revisá este mes: ${e.message}`, 'error');
+  }
+}
+
 async function revertirItem(pagoId, itemId, montoPagado, montoTotal, hoja, contratoId, mesKey, comisionPct) {
   const etiqueta = { alquiler:'Alquiler', epe:'EPE', agua:'Agua', tgiu:'TGIU', seguro:'Seguro', internet:'Internet', expensas:'Expensas' }[itemId] || itemId;
   try {
-    // Se lee primero: si falla, no se toca nada
-    const movs = await sbGet('movimientos_pagos', `pago_id=eq.${pagoId}&select=*`);
-    const caja = await sbGet('caja_movimientos', `pago_id=eq.${pagoId}&select=*`);
-    const plan = planRevertirItem(movs, caja, etiqueta, _claveRendidoParaItem(contratoId, itemId));
-    const avisoCaja = plan.sinRegistro
-      ? '⚠ No hay registro de este cobro en el historial: la Caja NO se modifica, revisala a mano.'
-      : (plan.descuentoCaja > 0.004 ? `En Caja se descuentan ${formatMoney(plan.descuentoCaja)}.` : 'La Caja no se modifica.') + ' El resto del cobro queda como está.';
-    if (!confirm(`¿Revertir el pago de ${etiqueta} (${formatMoney(montoPagado)})?\n\n${avisoCaja}`)) return;
+    const { movs, caja } = await leerCobroParaRevertir(pagoId);
+    const plan = planRevertir(movs, caja, { etiqueta, claveRendido: _claveRendidoParaItem(contratoId, itemId) });
+    if (!confirm(`¿Revertir el pago de ${etiqueta} (${formatMoney(montoPagado)})?\n\n${avisoRevertir(plan)} El resto del cobro queda como está.`)) return;
 
     const patch = { [`pagado_${itemId}`]: 0 };
     // Also reduce pagado_importe
@@ -8469,15 +8539,7 @@ async function revertirItem(pagoId, itemId, montoPagado, montoTotal, hoja, contr
     // se vuelve a sumar sobre lo viejo (eso duplicó el alquiler rendido de
     // Bertolino-Rodríguez).
     await revertirRendidoDirectoPropietario(parseInt(pagoId), itemId);
-    try {
-      for (const x of plan.historialCambios) await sbPatch('movimientos_pagos', x.id, x.cambios);
-      if (plan.historialBorrar.length) await sbDeleteWhere('movimientos_pagos', `id=in.(${plan.historialBorrar.join(',')})`);
-      for (const x of plan.cajaCambios) await sbPatch('caja_movimientos', x.id, x.cambios);
-      if (plan.cajaBorrar.length) await sbDeleteWhere('caja_movimientos', `id=in.(${plan.cajaBorrar.join(',')})`);
-      toast(`${etiqueta} revertido ✓`);
-    } catch(e) {
-      toast(`⚠️ ${etiqueta} se revirtió, pero NO se pudo actualizar el historial o la Caja. Revisá este mes: ${e.message}`, 'error');
-    }
+    await aplicarPlanRevertir(plan, etiqueta);
     const c = DB.contratos.find(x => x.id === contratoId);
     if (c) {
       await recargarGrilla(c);

@@ -11,8 +11,8 @@ const mov = (id, items, extra = {}) => ({ id, fecha: '2026-12-16', created_at: T
 const fila = (id, monto, extra = {}) => ({ id, monto, categoria: 'Cobro alquiler', concepto: 'Alquiler, TGIU — Abrate', fecha: '2026-12-16', created_at: '2026-12-16T21:05:11Z', ...extra });
 const ALQ = { label: 'Alquiler', monto: 100000 }, TGIU = { label: 'TGIU', monto: 13340 };
 
-const { planRevertirItem } = cargar('index.html', ['redondear2', 'planRevertirItem'], {});
-const plan = (movs, caja, label = 'TGIU', clave = 'tgiu') => JSON.parse(JSON.stringify(planRevertirItem(movs, caja, label, clave)));
+const { planRevertir } = cargar('index.html', ['redondear2', 'planRevertir'], {});
+const plan = (movs, caja, label = 'TGIU', clave = 'tgiu') => JSON.parse(JSON.stringify(planRevertir(movs, caja, { etiqueta: label, claveRendido: clave })));
 
 test('saca solo ese servicio: el alquiler queda en el historial y en la Caja', () => {
   const p = plan([mov(1, [ALQ, TGIU])], [fila(7, 113340)]);
@@ -67,6 +67,7 @@ test('sin registro en el historial no se modifica la Caja', () => {
 });
 
 // ---------- revertirItem completo ----------
+const COMUNES = ['redondear2', 'planRevertir', 'leerCobroParaRevertir', 'avisoRevertir', 'aplicarPlanRevertir'];
 function armar({ aceptar = true, fallaLectura = false } = {}) {
   const hechos = [], preguntas = [], avisos = [];
   const pago = { id: 59333, total: 113340, saldo: 0, pagado: 'SI', pagado_importe: 113340 };
@@ -81,7 +82,7 @@ function armar({ aceptar = true, fallaLectura = false } = {}) {
     sbDeleteWhere: async (tabla, q) => { hechos.push([tabla, q]); },
     revertirRendidoDirectoPropietario: async () => {}, _claveRendidoParaItem: (c, i) => i
   };
-  const { revertirItem } = cargar('index.html', ['redondear2', 'planRevertirItem', 'revertirItem'], env);
+  const { revertirItem } = cargar('index.html', [...COMUNES, 'revertirItem'], env);
   return { hechos, preguntas, avisos, correr: () => revertirItem(59333, 'tgiu', 13340, 13340, 'Abrate', 4415, '2026-12', 8) };
 }
 
