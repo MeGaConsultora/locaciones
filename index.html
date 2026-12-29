@@ -4203,8 +4203,7 @@ async function regenerarMeses(contratoId, hoja) {
       toast(`${nuevos.length} mes/es regenerados ✓`);
     }
 
-    await recargarGrilla(c);
-    renderHonorariosFila(c);
+    await recargarGrilla(c);   // redibuja la grilla, incluida la fila de honorarios
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
 
