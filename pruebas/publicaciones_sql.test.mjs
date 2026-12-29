@@ -52,3 +52,26 @@ test('publicaciones: el visitante solo ve lo publicado; solo el administrador es
   await assert.rejects(db.query(`insert into publicaciones (operacion, titulo) values ('venta', 'x')`), /row-level security/);
   assert.equal((await filas('select id from storage.objects')).length, 0);
 });
+
+test('textos de la web: cualquiera los lee; solo el administrador los cambia', { skip }, async () => {
+  const db = new pglite.PGlite();
+  await db.exec(`
+    create role anon; create role authenticated;
+    create function public.es_admin_activo() returns boolean language sql stable as $$ select current_setting('test.admin', true) = 'si' $$;
+    grant usage on schema public to anon, authenticated;
+  `);
+  const script = fs.readFileSync(path.join(RAIZ, 'sql_historial_local', '23_textos_web.sql'), 'utf8');
+  await db.exec(script);
+  await db.exec(script);
+  const como = (rol, admin = '') => db.exec(`reset role; set role ${rol}; select set_config('test.admin', '${admin}', false);`);
+  // La misma sentencia que hace la app al guardar (insertar o reemplazar)
+  const guardar = texto => db.query(`insert into web_textos (clave, texto) values ('requisitos_alquiler', $1) on conflict (clave) do update set texto = excluded.texto`, [texto]);
+
+  await como('authenticated', 'si');
+  await guardar('uno'); await guardar('dos');
+  await como('anon');
+  assert.equal((await db.query('select texto from web_textos')).rows[0].texto, 'dos');
+  await assert.rejects(guardar('x'), /permission denied/);
+  await como('authenticated');
+  await assert.rejects(guardar('x'), /row-level security/);
+});

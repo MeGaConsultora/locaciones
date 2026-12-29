@@ -1103,6 +1103,7 @@
     <div class="toolbar">
       <input type="text" id="inmuebles-search" placeholder="Buscar por calle, localidad..." style="width:300px" oninput="filtrarInmuebles()">
       <button class="btn btn-primary" onclick="abrirNuevoInmueble()">+ Nuevo inmueble</button>
+      <button class="btn btn-secondary" onclick="abrirRequisitosAlquiler()">📋 Requisitos para alquilar</button>
     </div>
     <div id="inmuebles-container"><div class="loading">Cargando inmuebles...</div></div>
   </div>
@@ -19253,6 +19254,36 @@ async function eliminarPublicacion(id) {
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
 
+// Requisitos para alquilar: un texto general que la web muestra en las propiedades en alquiler (script 23)
+async function abrirRequisitosAlquiler() {
+  let texto;
+  try { texto = (await sbGet('web_textos', 'clave=eq.requisitos_alquiler&select=texto'))[0]?.texto || ''; }
+  catch(e) {
+    toast(/PGRST205|42P01/.test(e.message) ? 'Falta correr en Supabase el script 23 (textos de la web).' : 'No se pudo leer: ' + e.message, 'error');
+    return;
+  }
+  document.getElementById('modal-title').textContent = 'Requisitos para alquilar';
+  document.getElementById('modal-subtitle').textContent = 'Se muestran en la web en las propiedades en alquiler';
+  document.getElementById('modal-overlay').dataset.contratoId = '';
+  document.getElementById('modal-body').innerHTML =
+    '<div class="form-group" style="margin-bottom:1rem"><label>Un requisito por renglón (lo lee cualquier visitante)</label>' +
+    '<textarea id="requisitos-texto" rows="10" style="margin-top:4px;width:100%;padding:8px;border:1.5px solid var(--border);border-radius:8px;font-family:inherit;resize:vertical" placeholder="Ej: Recibo de sueldo o constancia de ingresos&#10;Ej: Garantía propietaria o seguro de caución"></textarea></div>' +
+    '<div class="form-actions"><button class="btn btn-secondary" onclick="closeModal()">Cancelar</button>' +
+    '<button class="btn btn-primary" onclick="guardarRequisitosAlquiler()">💾 Guardar</button></div>';
+  document.getElementById('requisitos-texto').value = texto;
+  document.getElementById('modal-overlay').classList.add('open');
+}
+
+async function guardarRequisitosAlquiler() {
+  const texto = document.getElementById('requisitos-texto').value.split('\n').map(l => l.trim()).filter(Boolean).join('\n');
+  try {
+    await sbFetch(`${SB_URL}/rest/v1/web_textos?on_conflict=clave`, { method: 'POST', headers: { 'Prefer': 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({ clave: 'requisitos_alquiler', texto, actualizado: new Date().toISOString() }) });
+    toast('Requisitos guardados ✓');
+    closeModal();
+  } catch(e) { toast('No se guardó: ' + e.message, 'error'); }
+}
+
 function renderInmuebles() {
   if (!_pubIntentada) cargarPublicaciones().then(renderInmuebles);
   const q = (document.getElementById('inmuebles-search')?.value||'').toLowerCase();
@@ -19774,7 +19805,7 @@ function tablasBackup() {
     ['consorcios', 'Consorcios'], ['consorcio_contratos', 'Consorcio - contratos'], ['consorcio_gastos', 'Consorcio - gastos'], ['consorcio_pagos', 'Consorcio - pagos'],
     ['noticias_portal', 'Noticias del portal'], ['usuarios', 'Usuarios'], ['auditoria', 'Auditoría'],
     ['contrato_honorarios', 'Honorarios (viejo)', true], ['pagos_gastos_inicio', 'Gastos inicio (viejo)', true],
-    ['publicaciones', 'Publicaciones web', true],
+    ['publicaciones', 'Publicaciones web', true], ['web_textos', 'Textos de la web', true],
   ];
 }
 

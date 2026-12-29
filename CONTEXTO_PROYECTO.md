@@ -233,6 +233,7 @@ Caso real: Secchi-Cuatrin y Monje-BorterV (trimestrales) vencían 30/11, se pror
 - Se cargan desde Inmuebles → 🌐 (`abrirPublicacion`). Precio vacío = "Consultar". Fotos achicadas en el navegador (1600 px, JPG). Video: enlace de YouTube.
 - La web pública NO debe leer `inmuebles`, `contratos` ni `personas`: solo `publicaciones`.
 - La copia manual incluye la tabla, no las fotos.
+- Requisitos para alquilar: texto general en `web_textos` (script `23_textos_web.sql`, todo lo de esa tabla es público), se edita en Inmuebles → 📋. La web debe mostrarlos en cada alquiler antes del botón de WhatsApp.
 - Pendiente: la web pública que muestre las publicaciones (diseño de muestra en `web-muestra/`, fuera del repo).
 
 ## PARTE 7 — PENDIENTES / TEMAS ABIERTOS
