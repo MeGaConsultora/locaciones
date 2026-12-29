@@ -28,7 +28,10 @@ function armar({ fallarPatchPagosDe = null } = {}) {
     DB: { contratos, pagos },
     DB_SUMINISTROS: suministros,
     window: {}, tildadas: [],
-    document: { querySelectorAll: () => env.tildadas.map(i => ({ dataset: { idx: String(i) } })) },
+    document: {
+      querySelectorAll: sel => sel.startsWith('.excel-chk-row') ? env.tildadas.map(i => ({ dataset: { idx: String(i) } })) : [],
+      querySelector: () => null,
+    },
     toasts: [],
     toast: (m, t) => env.toasts.push([m, t]),
     closeModal() {}, loadAll: async () => {}, recargarSuministros: async () => {},
@@ -44,7 +47,7 @@ function armar({ fallarPatchPagosDe = null } = {}) {
     sbDelete: async (tabla, id) => { ps.splice(ps.findIndex(p => p.id === id), 1); },
     encodeURIComponent,
   };
-  const { confirmarImportarExcel } = cargar('index.html', ['confirmarImportarExcel', 'getTotalServiciosPago', 'retirarFilasServicioAjenas'], env);
+  const { confirmarImportarExcel } = cargar('index.html', ['confirmarImportarExcel', 'marcarImportando', 'getTotalServiciosPago','retirarFilasServicioAjenas'], env);
   return { env, confirmarImportarExcel, ps, pagos };
 }
 

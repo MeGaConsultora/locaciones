@@ -16096,6 +16096,23 @@ async function getTotalServiciosPago(pagoId, tipoExcluir, valorNuevo) {
   return total;
 }
 
+// Mientras un importador carga los importes: el botón muestra el avance y el resto de la ventana queda
+// bloqueado, para que se vea que está trabajando y no se pueda lanzar dos veces la misma carga.
+function marcarImportando(boton) {
+  const controles = [...document.querySelectorAll('#modal-body button, #modal-body input, #modal-body select')];
+  const estabanBloqueados = controles.map(c => c.disabled);
+  const textoOriginal = boton ? boton.textContent : '';
+  controles.forEach(c => { c.disabled = true; });
+  if (boton) boton.textContent = '⏳ Procesando…';
+  return {
+    avance(n, total) { if (boton) boton.textContent = `⏳ Procesando ${n} de ${total}…`; },
+    terminar() {
+      controles.forEach((c, i) => { c.disabled = estabanBloqueados[i]; });
+      if (boton) boton.textContent = textoOriginal;
+    },
+  };
+}
+
 async function confirmarImportarEPE() {
   const datos = window._epeImportDatos || [];
   const mesKey = window._epeImportMes || TODAY.substring(0,7);
@@ -16106,12 +16123,13 @@ async function confirmarImportarEPE() {
   const seleccionados = datos.filter((d, i) => checkedIdxs.has(i));
   if (!seleccionados.length) { toast('Seleccioná al menos un registro', 'error'); return; }
 
-  toast('Importando EPE...', 'info');
+  const progreso = marcarImportando(document.querySelector('#modal-body .btn-green'));
   // Reload suministros to ensure fresh data
   try { await recargarSuministros(); } catch(e) {}
   let cargados = 0;
 
-  for (const d of seleccionados) {
+  for (const [i, d] of seleccionados.entries()) {
+    progreso.avance(i + 1, seleccionados.length);
     try {
       // Cada fila (d) ya sabe exactamente a qué pago_id y suministro_id
       // corresponde (viene directo de la boleta en PDF escaneada para ESE
@@ -16327,10 +16345,11 @@ async function confirmarImportarExcel() {
   const mesStr = mesKey + '-01';
   let cargados = 0;
   const fallidos = [];
-  toast('Importando...', 'info');
+  const progreso = marcarImportando(document.querySelector('#modal-body .btn-green'));
   try { await recargarSuministros(); } catch(e) {}
 
-  for (const r of seleccionados) {
+  for (const [i, r] of seleccionados.entries()) {
+    progreso.avance(i + 1, seleccionados.length);
     try {
       for (const {c, s} of r.contratos) {
         const hojaEncoded = encodeURIComponent(c.hoja);
@@ -16603,16 +16622,15 @@ async function confirmarImportarPDF() {
   });
   
   if (!seleccionados.length) { toast('Seleccioná al menos una boleta', 'error'); return; }
+  const progreso = marcarImportando(document.getElementById('btn-main-pdf'));
   try { await recargarSuministros(); } catch(e) {}
-  
-  const btn = document.querySelector('#modal-body .btn-primary');
-  if (btn) { btn.disabled = true; btn.textContent = 'Cargando...'; }
-  
+
   const mesStr = mes + '-01';
   let cargados = 0;
   const sinAdjunto = [];
 
-  for (const r of seleccionados) {
+  for (const [i, r] of seleccionados.entries()) {
+    progreso.avance(i + 1, seleccionados.length);
     try {
       const srv = window._pdfSrv;
       // Cada fila (r) ya está resuelta a UN contrato específico (r.contrato,
@@ -16682,6 +16700,7 @@ async function confirmarImportarPDF() {
     } catch(e) { console.error('Error en boleta:', r.contrato?.titulo, e.message); }
   }
   
+  progreso.terminar();
   toast(`${cargados} boleta/s cargadas ✓`);
   if (sinAdjunto.length) alert('Se cargaron los importes, pero estas boletas quedaron SIN adjunto porque no se pudo separar su página:\n\n• ' + sinAdjunto.join('\n• ') + '\n\nPara adjuntarlas, volvé a importar el mismo PDF (los importes no se duplican).');
   resetImportarPDF();

@@ -109,7 +109,8 @@ function importador({ ruta, bytes = new Uint8Array([1]) }) {
   const win = { _pdfResultados: [{ contrato: { id: 1, hoja: 'A-B', titulo: 'A-B' }, importe: 1000, pagina: 7, cuenta: '55' }],
     _pdfMes: '2026-10', _pdfSrv: 'agua', _pdfFileName: 'agua/2026-10/COMPLETO.pdf', _pdfBytes: bytes };
   const env = {
-    window: win, document: { querySelector: () => ({ checked: true, disabled: false }) }, toast() {}, alert: m => avisos.push(m),
+    window: win, document: { querySelector: () => ({ checked: true, disabled: false }), querySelectorAll: () => [], getElementById: () => null },
+    toast() {}, alert: m => avisos.push(m),
     recargarSuministros: async () => {}, resetImportarPDF() {}, loadAll() {}, console: { error() {}, log() {} },
     DB_SUMINISTROS: [{ id: 5, contrato_id: 1, tipo: 'agua', nro_cuenta: '55', pct_inquilino: 100, pct_propietario: 0 }],
     getEstado: () => 'vigente', retirarFilasServicioAjenas: async () => {}, getTotalServiciosPago: async (p, s, t) => t,
@@ -118,7 +119,7 @@ function importador({ ruta, bytes = new Uint8Array([1]) }) {
     sbDeleteWhere: async (t, f) => borrados.push({ t, f }),
     guardarBoletaSeparada: async () => ruta
   };
-  return { ...cargar('index.html', ['confirmarImportarPDF'], env), posts, borrados, parches, avisos, win };
+  return { ...cargar('index.html', ['confirmarImportarPDF', 'marcarImportando'], env), posts, borrados, parches, avisos, win };
 }
 const adjuntos = e => e.posts.filter(p => p.t === 'pagos_pdf');
 
