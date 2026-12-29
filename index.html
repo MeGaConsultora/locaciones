@@ -16127,6 +16127,7 @@ async function confirmarImportarEPE() {
   // Reload suministros to ensure fresh data
   try { await recargarSuministros(); } catch(e) {}
   let cargados = 0;
+  const fallidos = [];
 
   for (const [i, d] of seleccionados.entries()) {
     progreso.avance(i + 1, seleccionados.length);
@@ -16145,8 +16146,9 @@ async function confirmarImportarEPE() {
       const p = DB.pagos?.find(x => x.id === d.pago_id) || (await sbGet('pagos', `id=eq.${d.pago_id}&limit=1`))[0];
       if (!p) continue;
 
-      // No actualizar si ya pagó su parte
-      const psActual = await sbGet('pagos_suministros', `pago_id=eq.${p.id}&suministro_id=eq.${sum.id}&limit=1`).catch(()=>[]);
+      // No actualizar si ya pagó su parte. Si una lectura falla, la cuenta va a la lista de fallidas: seguir como si
+      // no hubiera nada cargado crearía una fila repetida o calcularía mal el total.
+      const psActual = await sbGet('pagos_suministros', `pago_id=eq.${p.id}&suministro_id=eq.${sum.id}&limit=1`);
       const importeInquilino = psActual.length ? (psActual[0].importe || 0) : 0;
       const pagadoEpe = p.pagado_epe || 0;
       if (importeInquilino > 0 && pagadoEpe >= importeInquilino - 0.005) continue;
@@ -16161,17 +16163,23 @@ async function confirmarImportarEPE() {
       await retirarFilasServicioAjenas(p.id, parseInt(sum.contrato_id), sum.tipo);
 
       // Leer todos los pagos_suministros del pago para calcular totalSrv correcto
-      const allPsActuales = await sbGet('pagos_suministros', `pago_id=eq.${p.id}&select=suministro_id,importe`).catch(()=>[]);
+      const allPsActuales = await sbGet('pagos_suministros', `pago_id=eq.${p.id}&select=suministro_id,importe`);
       const totalSrv = allPsActuales.reduce((t, ps) => { const cs = DB_SUMINISTROS.find(x => x.id === ps.suministro_id); return cs?.tipo === srv ? t + (ps.importe||0) : t; }, 0);
       const newTotal = (p.importe_alquiler||0) + await getTotalServiciosPago(p.id, srv, totalSrv);
       const abonadoP = p.pagado_importe || (p.total||0) - (p.saldo||0);
       await sbPatch('pagos', p.id, { ['monto_'+srv]: 0, total: Math.round(newTotal*100)/100, saldo: Math.round(Math.max(0, newTotal - abonadoP)*100)/100 });
       cargados++;
-    } catch(e) { console.error('EPE import error:', d.nro_cuenta, e.message); }
+    } catch(e) {
+      console.error('EPE import error:', d.nro_cuenta, e.message);
+      fallidos.push(`${d.titular || 'Sin nombre'} (cliente ${d.nro_cuenta})`);
+    }
   }
 
-  toast(`✓ ${cargados} cuentas EPE importadas`, 'success');
+  if (fallidos.length) toast(`${cargados} cuentas EPE importadas · ${fallidos.length} con error`, 'error');
+  else toast(`✓ ${cargados} cuentas EPE importadas`, 'success');
   closeModal();
+  // Con alert y no con un aviso que se va solo: la lista tiene que poder leerse (y anotarse) con calma
+  if (fallidos.length) alert('Estas cuentas de EPE NO se cargaron bien:\n\n• ' + fallidos.join('\n• ') + '\n\nVolvé a importar el mismo mes para reintentar (lo que ya se cargó no se duplica).');
   await loadAll();
 }
 
