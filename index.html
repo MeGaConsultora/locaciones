@@ -1698,9 +1698,27 @@ async function sbDeleteWhere(table, where) {
 }
 // Al revertir un cobro del inquilino se borran sus movimientos de Caja (el ingreso), pero NUNCA los pagos
 // al propietario: esos son egresos reales que se revierten solo desde "Ya emitidos".
-async function borrarMovimientosCajaDelCobro(pagoId) {
-  const movs = await sbGet('caja_movimientos', `pago_id=eq.${pagoId}&select=id,categoria`);
-  const ids = movs.filter(m => m.categoria !== 'Pago a propietario').map(m => m.id);
+// ¿Dos registros son de la misma operación de cobro? (se graban con segundos de diferencia)
+// Los honorarios cobrados en otra operación NO se revierten junto con el alquiler (caso real:
+// Abrate-Guglielmone, honorarios del 3/12 borrados al rehacer el cobro del alquiler del 16/12).
+function esHonorarioAparte(honorario, otros) {
+  if (!otros.length) return false;
+  return !otros.some(o => (honorario.created_at && o.created_at)
+    ? Math.abs(new Date(honorario.created_at) - new Date(o.created_at)) < 120000
+    : honorario.fecha === o.fecha);
+}
+// conservar: 'todos' deja todos los honorarios del cobro; una lista deja los de esos movimientos.
+async function borrarMovimientosCajaDelCobro(pagoId, conservar = []) {
+  const movs = await sbGet('caja_movimientos', `pago_id=eq.${pagoId}&select=*`);
+  const seConserva = m => {
+    if (m.categoria !== 'Honorarios') return false;
+    if (conservar === 'todos') return true;
+    if (!String(m.concepto || '').startsWith('Honorarios')) return false; // comisiones: se borran como siempre
+    return conservar.some(h => (h.created_at && m.created_at)
+      ? Math.abs(new Date(h.created_at) - new Date(m.created_at)) < 120000
+      : h.fecha === m.fecha);
+  };
+  const ids = movs.filter(m => m.categoria !== 'Pago a propietario' && !seConserva(m)).map(m => m.id);
   if (ids.length) await sbDeleteWhere('caja_movimientos', `id=in.(${ids.join(',')})`);
 }
 
@@ -8371,8 +8389,8 @@ async function revertirItem(pagoId, itemId, montoPagado, montoTotal, hoja, contr
     // se vuelve a sumar sobre lo viejo (eso duplicó el alquiler rendido de
     // Bertolino-Rodríguez).
     await revertirRendidoDirectoPropietario(parseInt(pagoId), itemId);
-    try { await sbDeleteWhere('movimientos_pagos', `pago_id=eq.${pagoId}`); } catch(e) {}
-    try { await borrarMovimientosCajaDelCobro(pagoId); } catch(e) {}
+    try { await sbDeleteWhere('movimientos_pagos', `pago_id=eq.${pagoId}&concepto=neq.Honorarios`); } catch(e) {}
+    try { await borrarMovimientosCajaDelCobro(pagoId, 'todos'); } catch(e) {}
     toast(`${itemId} revertido ✓`);
     const c = DB.contratos.find(x => x.id === contratoId);
     if (c) {
@@ -8532,7 +8550,6 @@ async function revertirHonorarios(contratoId, hoja, mesKey, comisionPct) {
 }
 
 async function revertirCobro(hoja, contratoId, mesKey, comisionPct) {
-  if (!confirm('¿Revertir el cobro de este mes? El saldo volverá al total original.')) return;
   const mes = mesKey+'-01';
   const hojaEncoded = encodeURIComponent(hoja);
   const existing = await sbGet('pagos', `hoja=eq.${hojaEncoded}&mes=eq.${mes}&limit=1`);
@@ -8544,17 +8561,27 @@ async function revertirCobro(hoja, contratoId, mesKey, comisionPct) {
     // (pueden ser de meses anteriores si había atraso).
     let cuotasAfectadas = [];
     let hayHonorariosSinDesglose = false; // movimiento de honorarios viejo, sin el detalle por cuota
-    try {
-      const movsHon = await sbGet('movimientos_pagos', `pago_id=eq.${p.id}&concepto=eq.Honorarios&select=*`);
-      movsHon.forEach(m => {
-        let conDesglose = false;
-        try {
-          const items = JSON.parse(m.items || '[]');
-          items.forEach(it => { if (it.cuotas) { cuotasAfectadas = cuotasAfectadas.concat(it.cuotas); conDesglose = true; } });
-        } catch(e) {}
-        if (!conDesglose) hayHonorariosSinDesglose = true;
-      });
-    } catch(e) {}
+    let honAparte = []; // cobrados en otra operación: no se tocan
+    // Si no se puede leer el historial, se corta acá: seguir borraría honorarios sin saber cuáles son.
+    const movsPago = await sbGet('movimientos_pagos', `pago_id=eq.${p.id}&select=*`);
+    const otros = movsPago.filter(m => m.concepto !== 'Honorarios');
+    const honorarios = movsPago.filter(m => m.concepto === 'Honorarios');
+    honAparte = honorarios.filter(m => esHonorarioAparte(m, otros));
+    honorarios.filter(m => !honAparte.includes(m)).forEach(m => {
+      let conDesglose = false;
+      try {
+        const items = JSON.parse(m.items || '[]');
+        items.forEach(it => { if (it.cuotas) { cuotasAfectadas = cuotasAfectadas.concat(it.cuotas); conDesglose = true; } });
+      } catch(e) {}
+      if (!conDesglose) hayHonorariosSinDesglose = true;
+    });
+
+    const avisoAparte = honAparte.length
+      ? '\n\nLos honorarios cobrados aparte NO se tocan (' +
+        honAparte.map(m => `${formatDate(m.fecha)}: ${formatMoney(m.monto)}`).join(', ') +
+        '). Para revertirlos usá su propio botón ↩.'
+      : '';
+    if (!confirm('¿Revertir el cobro de este mes? El saldo volverá al total original.' + avisoAparte)) return;
 
     // PRIMERO las cuotas de honorarios, antes de borrar el historial y la Caja.
     // Antes se hacía al final: si algo fallaba en ese último paso (o la cuota no
@@ -8618,8 +8645,9 @@ async function revertirCobro(hoja, contratoId, mesKey, comisionPct) {
     // marcado como "rendido directo al propietario", hay que descontarlo de
     // rendido_prop_items antes de perder el historial que lo sustenta.
     await revertirRendidoDirectoPropietario(p.id);
-    try { await sbDeleteWhere('movimientos_pagos', `pago_id=eq.${p.id}`); } catch(e) {}
-    try { await borrarMovimientosCajaDelCobro(p.id); } catch(e) {}
+    const salvo = honAparte.length ? `&id=not.in.(${honAparte.map(m => m.id).join(',')})` : '';
+    try { await sbDeleteWhere('movimientos_pagos', `pago_id=eq.${p.id}${salvo}`); } catch(e) {}
+    try { await borrarMovimientosCajaDelCobro(p.id, honAparte); } catch(e) {}
 
     toast('Cobro revertido ✓');
     const c = DB.contratos.find(x=>x.id===contratoId);

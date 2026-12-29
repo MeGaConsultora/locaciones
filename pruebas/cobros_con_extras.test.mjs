@@ -166,7 +166,7 @@ function armarRevertirCobro({ extrasCobrados, fallaConsultaExtras = false }) {
     borrarMovimientosCajaDelCobro: async id => { borrados.push(['caja_movimientos', id]); },
     encodeURIComponent
   };
-  const { revertirCobro } = cargar('index.html', ['revertirCobro'], env);
+  const { revertirCobro } = cargar('index.html', ['esHonorarioAparte', 'revertirCobro'], env);
   return { revertirCobro, parches, borrados };
 }
 const cobrado = (id, concepto, a_cargo_de = 'inquilino') => ({ id, concepto, a_cargo_de });

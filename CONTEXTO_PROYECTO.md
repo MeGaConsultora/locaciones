@@ -220,6 +220,13 @@ Caso real: Secchi-Cuatrin y Monje-BorterV (trimestrales) vencían 30/11, se pror
 
 ---
 
+## PARTE 6O — REVERTIR COBROS Y HONORARIOS (dic 2026)
+
+- Caso real (Abrate-Guglielmone): honorarios cobrados el 3/12, alquiler el 16/12; "Revertir cobro" borró los dos. Se restauró desde la tabla `auditoria`.
+- `revertirCobro` conserva los honorarios cobrados en otra operación (`esHonorarioAparte`: sin otro movimiento del mismo pago a menos de 2 minutos) y lo avisa; los cobrados junto con el alquiler se revierten.
+- `revertirItem` nunca borra honorarios (no descuenta cuotas).
+- Pendiente: `revertirItem` sigue borrando el historial y la Caja de todo el cobro del mes al revertir un solo servicio.
+
 ## PARTE 7 — PENDIENTES / TEMAS ABIERTOS
 - DECIMALES EN IMPORTES (dic 2026): sumar/restar importes en JS deja residuos de coma flotante (caso real: `pagado_tgiu = 28040.439999999995` vs importe `28040.44`, el informe "Servicios a abonar" lo mostraba como no abonado). HECHO: (1) las comparaciones de "abonado" toleran medio centavo; (2) `redondearDinero()` redondea a centavos los campos de plata (importe*, monto*, saldo, total, pagado_*, honorarios) en `sbPost`/`sbPatch` y en las 2 escrituras directas a `pagos_extras`; no toca porcentajes ni tasas. Las columnas de plata eran `numeric` SIN límite de decimales (no flotantes; verificado 21/12/2026, sin vistas que las usen), por eso la base guardaba el residuo tal cual. `sql_historial_local/21_importes_a_centavos.sql` las pasa a `numeric(14,2)` redondeando lo guardado (en transacción; si algo falla no cambia nada). ESTADO: HECHO EN PRODUCCIÓN (corrido por el admin el 21/12/2026, sin errores); probado antes con PGlite. Al crear una columna de plata nueva, definirla como `numeric(14,2)`. Pruebas: `redondeo_dinero.test.mjs`, `servicios_abonar_centavos.test.mjs`.
 - DECIDIDO (oct 2026): la regla del total de un mes vive en DOS lugares (calcularTotal en index.html y total_calculado_pago en SQL) a propósito; las pruebas (saldos_sql.test.mjs) avisan si divergen. Pasar a una sola regla (que la pantalla lea el valor de la base) queda como opción SOLO si la regla empieza a cambiar seguido o reaparecen desfases.

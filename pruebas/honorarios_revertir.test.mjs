@@ -30,7 +30,7 @@ function armar({ movsHonorarios = [], cuotasMemoria = [], cuotasBase = [], falla
     borrarMovimientosCajaDelCobro: async () => { orden.push(['borrar:caja_movimientos']); },
     encodeURIComponent
   };
-  const { revertirCobro } = cargar('index.html', ['revertirCobro'], env);
+  const { revertirCobro } = cargar('index.html', ['esHonorarioAparte', 'revertirCobro'], env);
   return { revertirCobro, orden, p };
 }
 const movHon = cuotas => ({ id: 1, concepto: 'Honorarios', monto: 138097.36, items: JSON.stringify([{ label: 'Honorarios', monto: 138097.36, cuotas }]) });
