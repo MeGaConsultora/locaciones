@@ -234,7 +234,9 @@ Caso real: Secchi-Cuatrin y Monje-BorterV (trimestrales) vencían 30/11, se pror
 - La web pública NO debe leer `inmuebles`, `contratos` ni `personas`: solo `publicaciones`.
 - La copia manual incluye la tabla, no las fotos.
 - Requisitos para alquilar: texto general en `web_textos` (script `23_textos_web.sql`, todo lo de esa tabla es público), se edita en Inmuebles → 📋. La web debe mostrarlos en cada alquiler antes del botón de WhatsApp.
-- Pendiente: la web pública que muestre las publicaciones (diseño de muestra en `web-muestra/`, fuera del repo).
+- Web pública publicada en megaconsultora.github.io (repo `MeGaConsultora.github.io`, `index.html`, pruebas en `pruebas/web.test.mjs`). Reemplazó la redirección al sistema; conserva el reenvío de `access_token` y errores de correo a `/inquilinos/`.
+- Compartir en redes (📣 en la columna Web y en la publicación, solo si está visible): arma en el navegador la imagen de publicación (1080×1350) y de historia/estado (1080×1920) y el texto. En alquiler no pone el teléfono: lleva a la web para que lean los requisitos. No publica solo en ninguna red.
+- Pendiente: vista previa con foto al pegar el enlace de una propiedad.
 
 - Listado de Inmuebles: columnas Propietario (sale de `contrato_personas` del contrato vigente o el más reciente; sin contrato queda vacío) y Web (estado por operación), con filtros y orden.
 

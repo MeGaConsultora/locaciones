@@ -19174,6 +19174,7 @@ async function abrirPublicacion(inmuebleId, operacion) {
     `<div class="form-actions">
        <button class="btn btn-secondary" onclick="closeModal()">Cancelar</button>
        ${pub ? `<button class="btn btn-secondary" style="color:var(--accent);border-color:var(--accent)" onclick="eliminarPublicacion(${pub.id})">🗑 Eliminar publicación</button>` : ''}
+       ${pub?.publicado ? `<button class="btn btn-secondary" onclick="compartirPublicacion(${pub.id})" title="Usa lo que está guardado">📣 Compartir</button>` : ''}
        <button class="btn btn-primary" id="pub-guardar" onclick="guardarPublicacion()">💾 Guardar</button>
      </div>`;
   document.getElementById('modal-overlay').classList.add('open');
@@ -19289,6 +19290,203 @@ async function guardarRequisitosAlquiler() {
   } catch(e) { toast('No se guardó: ' + e.message, 'error'); }
 }
 
+// ---------- Compartir una publicación en redes (imagen y texto) ----------
+// Todo se arma en el navegador con lo que ya está publicado. No usa cuentas ni servicios de terceros.
+const WEB_PUBLICA = 'https://megaconsultora.github.io/';
+const WHATSAPP_PUBLICO = '+54 9 3493 457147';
+
+// Mismo criterio que la web: el pueblo se escribe de una sola forma y no se repite en la dirección
+const unificarLocalidad = t => /^humberto\s*(primo|1\s*(ro|er)?\s*[°º]?|i)\.?$/i.test(String(t || '').trim()) ? 'Humberto 1°' : String(t || '').trim();
+const sinLocalidad = (dir, loc) => String(dir || '').trim().replace(/\s*[-–—,]\s*([^-–—,]+)$/, (todo, cola) =>
+  unificarLocalidad(cola).toLowerCase() === loc.toLowerCase() ? '' : todo);
+
+// Lo que se muestra en la imagen y en el texto
+function datosParaCompartir(p) {
+  const numero = v => Number(v).toLocaleString('es-AR');
+  const localidad = unificarLocalidad(p.localidad);
+  const direccion = [sinLocalidad(p.direccion, localidad), localidad].filter(Boolean).join(', ');
+  const operacion = p.operacion === 'alquiler' ? 'EN ALQUILER' : 'EN VENTA';
+  const precio = p.precio ? `${p.moneda === 'USD' ? 'US$' : '$'} ${numero(p.precio)}${p.operacion === 'alquiler' ? ' por mes' : ''}` : 'Consultar precio';
+  const detalles = [
+    p.dormitorios > 0 && `${p.dormitorios} dormitorio${p.dormitorios > 1 ? 's' : ''}`,
+    p.banos > 0 && `${p.banos} baño${p.banos > 1 ? 's' : ''}`,
+    p.sup_cubierta > 0 && `${numero(p.sup_cubierta)} m² cubiertos`,
+    p.sup_terreno > 0 && `terreno ${numero(p.sup_terreno)} m²`,
+    p.cochera && 'cochera'
+  ].filter(Boolean);
+  const estado = p.estado && p.estado !== 'disponible' ? p.estado.toUpperCase() : '';
+  return { operacion, precio, detalles, direccion, localidad, estado, titulo: p.titulo || '', enlace: `${WEB_PUBLICA}#/propiedad/${p.id}` };
+}
+
+function textoParaCompartir(p) {
+  const d = datosParaCompartir(p);
+  const etiqueta = t => '#' + t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/1°/g, 'Primo').replace(/[^A-Za-z0-9]/g, '');
+  const alquiler = p.operacion === 'alquiler';
+  return [
+    `🏡 ${d.operacion}${d.estado ? ` (${d.estado})` : ''} · ${d.titulo}`,
+    d.direccion ? `📍 ${d.direccion}` : null,
+    `💰 ${d.precio}`,
+    d.detalles.length > 0 && `✅ ${d.detalles.join(' · ')}`,
+    '',
+    alquiler ? 'Fotos, detalles y requisitos para alquilar:' : 'Más fotos y detalles:',
+    d.enlace,
+    '',
+    !alquiler && `📲 WhatsApp ${WHATSAPP_PUBLICO}`,
+    'MeGa Consultora',
+    [d.localidad && etiqueta(d.localidad), alquiler ? '#Alquiler' : '#Venta', '#Inmobiliaria'].filter(Boolean).join(' ')
+  ].filter(l => typeof l === 'string').join('\n').replace(/\n{3,}/g, '\n\n');
+}
+
+// Corta un texto en renglones que entren en el ancho; lo que no entra termina en "…"
+function partirEnRenglones(texto, anchoMax, medir, maxRenglones) {
+  const palabras = String(texto || '').split(/\s+/).filter(Boolean);
+  const renglones = [];
+  let actual = '';
+  for (const palabra of palabras) {
+    const prueba = actual ? `${actual} ${palabra}` : palabra;
+    if (!actual || medir(prueba) <= anchoMax) { actual = prueba; continue; }
+    renglones.push(actual); actual = palabra;
+  }
+  if (actual) renglones.push(actual);
+  const sobra = renglones.length > maxRenglones;
+  return renglones.slice(0, maxRenglones).map((r, i) => {
+    const cortado = sobra && i === maxRenglones - 1;
+    if (!cortado && medir(r) <= anchoMax) return r;
+    while (r.length > 1 && medir(r + '…') > anchoMax) r = r.slice(0, -1);
+    return r.trimEnd() + '…';
+  });
+}
+
+// Parte de la foto que se usa para llenar un recuadro sin deformarla
+function recorteCubrir(ancho, alto, cajaAncho, cajaAlto) {
+  const k = Math.max(cajaAncho / ancho, cajaAlto / alto);
+  const w = cajaAncho / k, h = cajaAlto / k;
+  return [(ancho - w) / 2, (alto - h) / 2, w, h];
+}
+
+async function imagenRemota(url) {
+  try {
+    const r = await fetch(url);
+    return r.ok ? await createImageBitmap(await r.blob()) : null;
+  } catch(e) { return null; }
+}
+
+const FORMATOS_COMPARTIR = {
+  publicacion: { nombre: 'Publicación', ancho: 1080, alto: 1350, foto: [0, 0, 1080, 780], texto: 840, pie: 1250 },
+  historia: { nombre: 'Historia o estado', ancho: 1080, alto: 1920, foto: [0, 330, 1080, 920], texto: 1320, pie: 1730 }
+};
+
+function dibujarParaCompartir(formato, pub, foto, logo) {
+  const f = FORMATOS_COMPARTIR[formato], d = datosParaCompartir(pub);
+  const lienzo = document.createElement('canvas');
+  lienzo.width = f.ancho; lienzo.height = f.alto;
+  const g = lienzo.getContext('2d');
+  const serif = t => `${t}px "DM Serif Display", Georgia, serif`, sans = (t, peso = 500) => `${peso} ${t}px "DM Sans", system-ui, sans-serif`;
+  const pastilla = (texto, x, y, color) => {
+    g.font = sans(34, 700);
+    const w = g.measureText(texto).width + 48;
+    g.fillStyle = color; g.beginPath(); g.roundRect(x, y, w, 64, 32); g.fill();
+    g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.fillText(texto, x + 24, y + 34); g.textBaseline = 'alphabetic';
+    return w;
+  };
+  const ponerLogo = (ancho, x, y) => { if (logo) g.drawImage(logo, x, y, ancho, ancho * logo.height / logo.width); };
+
+  g.fillStyle = '#1a2a6c'; g.fillRect(0, 0, f.ancho, f.alto);
+  const [fx, fy, fw, fh] = f.foto;
+  if (foto) g.drawImage(foto, ...recorteCubrir(foto.width, foto.height, fw, fh), fx, fy, fw, fh);
+  else {
+    g.fillStyle = '#1877F2'; g.fillRect(fx, fy, fw, fh);
+    if (logo) ponerLogo(720, (f.ancho - 720) / 2, fy + (fh - 720 * logo.height / logo.width) / 2);
+  }
+  const ancho1 = pastilla(d.operacion, 40, fy + 40, pub.operacion === 'alquiler' ? '#2d7a4f' : '#1a2a6c');
+  if (d.estado) pastilla(d.estado, 40 + ancho1 + 16, fy + 40, '#b8860b');
+  if (formato === 'historia') ponerLogo(440, (f.ancho - 440) / 2, 90);
+
+  let y = f.texto + 70;
+  g.fillStyle = '#fff'; g.font = sans(72, 700); g.fillText(d.precio, 60, y);
+  y += 82; g.font = serif(56);
+  for (const r of partirEnRenglones(d.titulo, f.ancho - 120, t => g.measureText(t).width, 2)) { g.fillText(r, 60, y); y += 64; }
+  g.fillStyle = '#c9d4f5'; g.font = sans(34);
+  for (const r of partirEnRenglones(d.direccion, f.ancho - 120, t => g.measureText(t).width, 1)) { y += 4; g.fillText(r, 60, y); y += 50; }
+  g.fillStyle = '#fff'; g.font = sans(32);
+  // Con un título de dos renglones en la publicación no queda lugar para los detalles sin pisar el pie
+  const tope = f.pie - 30;
+  for (const r of partirEnRenglones(d.detalles.join('  ·  '), f.ancho - 120, t => g.measureText(t).width, 2)) { if (y > tope) break; g.fillText(r, 60, y); y += 44; }
+
+  // En alquiler no va el teléfono: que entren a la web y lean los requisitos antes de escribir
+  const contacto = pub.operacion === 'alquiler' ? 'Requisitos y consultas en la web' : `WhatsApp ${WHATSAPP_PUBLICO}`;
+  g.fillStyle = 'rgba(255,255,255,.18)'; g.fillRect(60, f.pie - 10, f.ancho - 120, 2);
+  g.fillStyle = '#fff'; g.font = sans(32, 700); g.fillText(contacto, 60, f.pie + 40);
+  g.fillStyle = '#c9d4f5'; g.font = sans(28); g.fillText(WEB_PUBLICA.replace(/^https:\/\/|\/$/g, ''), 60, f.pie + 80);
+  if (formato === 'publicacion') ponerLogo(250, f.ancho - 290, f.pie - 2);
+  return lienzo;
+}
+
+let _compartir = null;
+async function compartirPublicacion(id) {
+  const pub = (DB_PUBLICACIONES || []).find(x => x.id === id);
+  if (!pub) return;
+  if (!pub.publicado) { toast('Primero marcá "Visible en la web" y guardá: el enlace que se comparte tiene que funcionar.', 'error'); return; }
+  (_compartir?.vistas || []).forEach(u => URL.revokeObjectURL(u));
+  const actual = _compartir = { id, archivos: {}, vistas: [], texto: textoParaCompartir(pub) };
+
+  document.getElementById('modal-title').textContent = 'Compartir en redes';
+  document.getElementById('modal-subtitle').textContent = pub.titulo;
+  document.getElementById('modal-overlay').dataset.contratoId = '';
+  document.getElementById('modal-body').innerHTML =
+    (pub.fotos?.length ? '' : '<div style="background:#fff3cd;border-radius:8px;padding:10px 12px;margin-bottom:1rem;font-size:0.88rem">Esta publicación no tiene fotos: la imagen sale solo con el logo y los datos.</div>') +
+    '<div id="compartir-imagenes" style="display:flex;flex-wrap:wrap;gap:1.2rem;justify-content:center;margin-bottom:1rem"><div class="loading">Armando las imágenes…</div></div>' +
+    '<div class="form-group" style="margin-bottom:0.6rem"><label>Texto para acompañar (podés cambiarlo)</label>' +
+    '<textarea id="compartir-texto" rows="10" style="margin-top:4px;width:100%;padding:8px;border:1.5px solid var(--border);border-radius:8px;font-family:inherit;resize:vertical"></textarea></div>' +
+    '<div class="form-actions"><button class="btn btn-secondary" onclick="closeModal()">Cerrar</button>' +
+    '<button class="btn btn-secondary" onclick="copiarParaCompartir(\'enlace\')">🔗 Copiar enlace</button>' +
+    '<button class="btn btn-primary" onclick="copiarParaCompartir(\'texto\')">📋 Copiar texto</button></div>';
+  document.getElementById('compartir-texto').value = actual.texto;
+  document.getElementById('modal-overlay').classList.add('open');
+
+  try { await Promise.all([document.fonts.load('56px "DM Serif Display"'), document.fonts.load('700 72px "DM Sans"'), document.fonts.load('500 32px "DM Sans"')]); } catch(e) {}
+  const [foto, logo] = await Promise.all([pub.fotos?.length ? imagenRemota(urlFotoPublica(pub.fotos[0])) : null, imagenRemota(WEB_PUBLICA + 'img/logo.png')]);
+  if (actual !== _compartir) return;
+  if (pub.fotos?.length && !foto) toast('No se pudo leer la foto de portada. Cerrá y probá de nuevo.', 'error');
+
+  const tarjetas = [];
+  for (const [clave, f] of Object.entries(FORMATOS_COMPARTIR)) {
+    const blob = await new Promise(ok => dibujarParaCompartir(clave, pub, foto, logo).toBlob(ok, 'image/jpeg', 0.9));
+    if (actual !== _compartir) return;
+    const archivo = new File([blob], `mega-${pub.operacion}-${pub.id}-${clave}.jpg`, { type: 'image/jpeg' });
+    const vista = URL.createObjectURL(blob);
+    actual.archivos[clave] = archivo; actual.vistas.push(vista);
+    const puedeCompartir = !!navigator.canShare?.({ files: [archivo] });
+    tarjetas.push(`<div style="text-align:center;width:220px">
+      <div style="font-weight:700;margin-bottom:6px">${f.nombre}</div>
+      <img src="${vista}" alt="Imagen para ${f.nombre.toLowerCase()}" style="width:220px;border-radius:10px;border:1px solid var(--border)">
+      <div style="display:flex;gap:6px;justify-content:center;margin-top:8px">
+        ${puedeCompartir ? `<button class="btn btn-primary" style="font-size:0.8rem;padding:6px 12px" onclick="enviarImagen('${clave}')">📤 Compartir</button>` : ''}
+        <a class="btn btn-secondary" style="font-size:0.8rem;padding:6px 12px;text-decoration:none" href="${vista}" download="${archivo.name}">⬇ Descargar</a>
+      </div></div>`);
+  }
+  const cont = document.getElementById('compartir-imagenes');
+  if (cont) cont.innerHTML = tarjetas.join('');
+}
+
+function copiarParaCompartir(que) {
+  const pub = (DB_PUBLICACIONES || []).find(x => x.id === _compartir?.id);
+  if (!pub) return;
+  const texto = que === 'enlace' ? datosParaCompartir(pub).enlace : document.getElementById('compartir-texto')?.value || _compartir.texto;
+  navigator.clipboard.writeText(texto).then(() => toast(que === 'enlace' ? 'Enlace copiado ✓' : 'Texto copiado ✓'))
+    .catch(() => toast('No se pudo copiar. Seleccioná el texto y copialo a mano.', 'error'));
+}
+
+// Abre el menú de compartir del equipo. El texto se copia antes porque varias apps descartan el que acompaña a una imagen.
+async function enviarImagen(clave) {
+  const archivo = _compartir?.archivos[clave];
+  if (!archivo) return;
+  const texto = document.getElementById('compartir-texto')?.value || _compartir.texto;
+  navigator.clipboard?.writeText(texto).catch(() => {});
+  try { await navigator.share({ files: [archivo], text: texto }); }
+  catch(e) { if (e.name !== 'AbortError') toast('No se pudo compartir. Usá "Descargar".', 'error'); }
+}
+
 // ---------- Listado de inmuebles: propietario, estado en la web, filtros y orden ----------
 
 // El propietario sale de los contratos del inmueble: los vigentes y, si no hay, el más reciente.
@@ -19350,7 +19548,7 @@ function chipsPublicacion(inmuebleId, pubs) {
     const estado = p.estado && p.estado !== 'disponible' ? ' · ' + p.estado.charAt(0).toUpperCase() + p.estado.slice(1) : '';
     const color = !p.publicado ? 'background:#f1f1f1;color:#777;border:1px dashed #bbb'
       : p.operacion === 'venta' ? 'background:#1a2a6c;color:white;border:1px solid #1a2a6c' : 'background:#2d7a4f;color:white;border:1px solid #2d7a4f';
-    return `<span onclick="abrirPublicacion(${inmuebleId}, '${p.operacion}')" title="${p.publicado ? 'Visible en la web' : 'Cargada, pero no se ve en la web'}" style="display:inline-block;${color};padding:2px 9px;border-radius:10px;font-size:0.72rem;font-weight:600;cursor:pointer;margin:1px;white-space:nowrap">${nombre}${p.publicado ? '' : ' (oculta)'}${estado}</span>`;
+    return `<span onclick="abrirPublicacion(${inmuebleId}, '${p.operacion}')" title="${p.publicado ? 'Visible en la web' : 'Cargada, pero no se ve en la web'}" style="display:inline-block;${color};padding:2px 9px;border-radius:10px;font-size:0.72rem;font-weight:600;cursor:pointer;margin:1px;white-space:nowrap">${nombre}${p.publicado ? '' : ' (oculta)'}${estado}</span>` + (p.publicado ? `<button type="button" title="Compartir en redes" onclick="compartirPublicacion(${p.id})" style="border:0;background:none;cursor:pointer;font-size:0.95rem;padding:0 3px">📣</button>` : '');
   }).join(' ');
 }
 
