@@ -1101,7 +1101,16 @@
   <!-- INMUEBLES -->
   <div id="panel-inmuebles" class="tab-content" style="display:none">
     <div class="toolbar">
-      <input type="text" id="inmuebles-search" placeholder="Buscar por calle, localidad..." style="width:300px" oninput="filtrarInmuebles()">
+      <input type="text" id="inmuebles-search" placeholder="Buscar por calle, localidad, propietario..." style="width:300px;padding:8px 10px;border:1.5px solid var(--border);border-radius:8px;font-family:inherit;background:white" oninput="filtrarInmuebles()">
+      <select id="inmuebles-propietario" style="padding:8px 10px;border:1.5px solid var(--border);border-radius:8px;font-family:inherit;background:white;max-width:240px" onchange="filtrarInmuebles()"><option value="">Todos los propietarios</option></select>
+      <select id="inmuebles-web" style="padding:8px 10px;border:1.5px solid var(--border);border-radius:8px;font-family:inherit;background:white" onchange="filtrarInmuebles()">
+        <option value="">Web: todos</option>
+        <option value="visibles">Visibles en la web</option>
+        <option value="venta">En venta (visibles)</option>
+        <option value="alquiler">En alquiler (visibles)</option>
+        <option value="ocultas">Cargadas sin publicar</option>
+        <option value="sin">Sin publicación</option>
+      </select>
       <button class="btn btn-primary" onclick="abrirNuevoInmueble()">+ Nuevo inmueble</button>
       <button class="btn btn-secondary" onclick="abrirRequisitosAlquiler()">📋 Requisitos para alquilar</button>
     </div>
@@ -19110,13 +19119,9 @@ async function borrarFotosPublicacion(rutas) {
   } catch(e) { console.warn('No se pudieron borrar fotos:', e); }
 }
 
-// Botón de la columna de la pestaña Inmuebles
+// Botón de la columna de la pestaña Inmuebles (el estado se ve en la columna "Web")
 function botonPublicacion(inmuebleId) {
-  const suyas = (DB_PUBLICACIONES || []).filter(x => x.inmueble_id === inmuebleId);
-  const visible = suyas.some(x => x.publicado);
-  const texto = visible ? '🌐 En la web' : suyas.length ? '🌐 Sin publicar' : '🌐 Publicar';
-  const estilo = visible ? 'color:var(--green);border-color:var(--green);' : '';
-  return `<button class="btn btn-secondary" style="${estilo}font-size:0.75rem;padding:4px 10px;margin-right:4px;white-space:nowrap" onclick="abrirPublicacion(${inmuebleId})">${texto}</button>`;
+  return `<button class="btn btn-secondary" style="font-size:0.75rem;padding:4px 10px;white-space:nowrap" onclick="abrirPublicacion(${inmuebleId})">🌐 Publicar</button>`;
 }
 
 async function abrirPublicacion(inmuebleId, operacion) {
@@ -19284,38 +19289,127 @@ async function guardarRequisitosAlquiler() {
   } catch(e) { toast('No se guardó: ' + e.message, 'error'); }
 }
 
+// ---------- Listado de inmuebles: propietario, estado en la web, filtros y orden ----------
+
+// El propietario sale de los contratos del inmueble: los vigentes y, si no hay, el más reciente.
+function propietariosDeInmueble(inmuebleId) {
+  const suyos = DB.contratos.filter(c => c.inmueble_id === inmuebleId);
+  let base = suyos.filter(c => !c.fecha_rescision && getEstado(c) !== 'vencido');
+  const anterior = !base.length && suyos.length > 0;
+  if (anterior) base = [...suyos].sort((a, b) => String(b.vigencia_desde || '').localeCompare(String(a.vigencia_desde || ''))).slice(0, 1);
+  const nombres = [];
+  base.forEach(c => {
+    const personas = DB_CONTRATO_PERSONAS.filter(x => x.contrato_id === c.id && x.rol === 'propietario')
+      .map(x => DB_PERSONAS.find(p => p.id === x.persona_id)).filter(Boolean).map(p => formatNombrePersona(p));
+    (personas.length ? personas : [c._locador || c.locador]).forEach(n => { if (n && !nombres.includes(n)) nombres.push(n); });
+  });
+  return { nombres, anterior };
+}
+
+function pasaFiltroWeb(pubs, filtro) {
+  const visibles = pubs.filter(p => p.publicado);
+  if (filtro === 'visibles') return visibles.length > 0;
+  if (filtro === 'venta' || filtro === 'alquiler') return visibles.some(p => p.operacion === filtro);
+  if (filtro === 'ocultas') return pubs.some(p => !p.publicado);
+  if (filtro === 'sin') return !pubs.length;
+  return true;
+}
+
+// filas: { inm, direccion, propietarios, pubs }
+function filtrarYOrdenarInmuebles(filas, filtros, orden) {
+  const limpiar = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const q = limpiar(filtros.q).trim();
+  const lista = filas.filter(f =>
+    (!q || limpiar([f.direccion, f.inm.localidad, f.inm.numero, ...f.propietarios].join(' ')).includes(q)) &&
+    (!filtros.propietario || f.propietarios.includes(filtros.propietario)) &&
+    pasaFiltroWeb(f.pubs, filtros.web));
+  if (!orden.campo) return lista;
+  // En la columna Web: primero lo visible, después lo cargado sin publicar y al final lo que no tiene nada
+  const valor = f => orden.campo === 'direccion' ? f.direccion
+    : orden.campo === 'propietario' ? f.propietarios.join(', ')
+    : orden.campo === 'web' ? (f.pubs.length ? (f.pubs.some(p => p.publicado) ? '1' : '2') + f.pubs.map(p => p.operacion).sort().join() : '')
+    : f.inm[orden.campo];
+  return [...lista].sort((a, b) => {
+    const x = String(valor(a) || ''), y = String(valor(b) || '');
+    if (!x || !y) return (x ? 0 : 1) - (y ? 0 : 1); // los vacíos van siempre al final
+    return x.localeCompare(y, 'es', { numeric: true, sensitivity: 'base' }) * (orden.asc ? 1 : -1);
+  });
+}
+
+let ordenInmuebles = { campo: '', asc: true };
+function ordenarInmuebles(campo) {
+  ordenInmuebles = { campo, asc: ordenInmuebles.campo === campo ? !ordenInmuebles.asc : true };
+  renderInmuebles();
+}
+
+function chipsPublicacion(inmuebleId, pubs) {
+  if (!Array.isArray(DB_PUBLICACIONES)) return '<span style="color:#aaa">…</span>';
+  if (!pubs.length) return '<span style="color:#aaa">—</span>';
+  return pubs.map(p => {
+    const nombre = p.operacion === 'venta' ? 'Venta' : 'Alquiler';
+    const estado = p.estado && p.estado !== 'disponible' ? ' · ' + p.estado.charAt(0).toUpperCase() + p.estado.slice(1) : '';
+    const color = !p.publicado ? 'background:#f1f1f1;color:#777;border:1px dashed #bbb'
+      : p.operacion === 'venta' ? 'background:#1a2a6c;color:white;border:1px solid #1a2a6c' : 'background:#2d7a4f;color:white;border:1px solid #2d7a4f';
+    return `<span onclick="abrirPublicacion(${inmuebleId}, '${p.operacion}')" title="${p.publicado ? 'Visible en la web' : 'Cargada, pero no se ve en la web'}" style="display:inline-block;${color};padding:2px 9px;border-radius:10px;font-size:0.72rem;font-weight:600;cursor:pointer;margin:1px;white-space:nowrap">${nombre}${p.publicado ? '' : ' (oculta)'}${estado}</span>`;
+  }).join(' ');
+}
+
 function renderInmuebles() {
   if (!_pubIntentada) cargarPublicaciones().then(renderInmuebles);
-  const q = (document.getElementById('inmuebles-search')?.value||'').toLowerCase();
-  const lista = DB_INMUEBLES.filter(inm => {
-    if (!q) return true;
-    return (inm.calle||'').toLowerCase().includes(q) ||
-           (inm.localidad||'').toLowerCase().includes(q) ||
-           (inm.numero||'').toLowerCase().includes(q);
-  });
   const cont = document.getElementById('inmuebles-container');
   if (!cont) return;
+  const esc = t => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const publicaciones = Array.isArray(DB_PUBLICACIONES) ? DB_PUBLICACIONES : [];
+  const filas = DB_INMUEBLES.map(inm => {
+    const duenos = propietariosDeInmueble(inm.id);
+    return { inm, direccion: formatDireccion(inm, true), propietarios: duenos.nombres, anterior: duenos.anterior,
+      pubs: publicaciones.filter(p => p.inmueble_id === inm.id).sort((a, b) => a.operacion.localeCompare(b.operacion)) };
+  });
+
+  const selProp = document.getElementById('inmuebles-propietario');
+  const elegido = selProp?.value || '';
+  const todos = [...new Set(filas.flatMap(f => f.propietarios))].sort((a, b) => a.localeCompare(b, 'es'));
+  if (selProp) {
+    selProp.innerHTML = '<option value="">Todos los propietarios</option>' + todos.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    selProp.value = todos.includes(elegido) ? elegido : '';
+  }
+  const lista = filtrarYOrdenarInmuebles(filas, {
+    q: document.getElementById('inmuebles-search')?.value || '',
+    propietario: selProp?.value || '',
+    // Sin las publicaciones leídas no se puede filtrar por la web
+    web: Array.isArray(DB_PUBLICACIONES) ? document.getElementById('inmuebles-web')?.value || '' : ''
+  }, ordenInmuebles);
+
+  const visibles = publicaciones.filter(p => p.publicado);
+  const resumen = `<div style="font-size:0.82rem;color:#777;margin-bottom:8px">${lista.length} de ${filas.length} inmuebles · En la web: ${visibles.filter(p => p.operacion === 'venta').length} en venta y ${visibles.filter(p => p.operacion === 'alquiler').length} en alquiler</div>`;
   if (!lista.length) {
-    cont.innerHTML = '<div class="empty-state"><div class="icon">🏠</div><p>No se encontraron inmuebles</p></div>';
+    cont.innerHTML = resumen + '<div class="empty-state"><div class="icon">🏠</div><p>No se encontraron inmuebles</p></div>';
     return;
   }
-  cont.innerHTML = '<div style="overflow-x:auto"><table><thead><tr style="background:var(--ink2);color:white">' +
-    '<th style="padding:8px 10px">Dirección</th><th style="padding:8px 10px">Localidad</th>' +
-    '<th style="padding:8px 10px">Tipo</th><th style="padding:8px 10px">Descripción</th>' +
-    '<th style="padding:8px 10px">Contratos</th><th style="padding:8px 10px"></th>' +
+  const th = (rotulo, campo) => campo
+    ? `<th style="padding:8px 10px;cursor:pointer;white-space:nowrap" onclick="ordenarInmuebles('${campo}')" title="Ordenar">${rotulo} ${ordenInmuebles.campo === campo ? (ordenInmuebles.asc ? '▲' : '▼') : '↕'}</th>`
+    : `<th style="padding:8px 10px">${rotulo}</th>`;
+  cont.innerHTML = resumen + '<div style="overflow-x:auto"><table><thead><tr style="background:var(--ink2);color:white">' +
+    th('Dirección', 'direccion') + th('Localidad', 'localidad') + th('Tipo', 'tipo') + th('Propietario', 'propietario') +
+    th('Descripción') + th('Contratos') + th('Web', 'web') + th('') +
     '</tr></thead><tbody>' +
-    lista.map(inm => {
+    lista.map(({ inm, direccion, propietarios, anterior, pubs }) => {
       const contratos = DB.contratos.filter(c => c.inmueble_id === inm.id && getEstado(c) === 'vigente' && !c.fecha_rescision);
       const tagsHtml = contratos.length > 0
-        ? contratos.map(c => `<span onclick="openContrato(${c.id})" style="display:inline-block;background:#e8f4fd;color:#1a5276;border:1px solid #aed6f1;padding:2px 8px;border-radius:10px;font-size:0.72rem;cursor:pointer;margin:1px" title="${c.titulo||c.hoja}">${c.titulo||c.hoja}</span>`).join('')
+        ? contratos.map(c => `<span onclick="openContrato(${c.id})" style="display:inline-block;background:#e8f4fd;color:#1a5276;border:1px solid #aed6f1;padding:2px 8px;border-radius:10px;font-size:0.72rem;cursor:pointer;margin:1px" title="${esc(c.titulo||c.hoja)}">${esc(c.titulo||c.hoja)}</span>`).join(' ')
         : '—';
+      const duenos = propietarios.length
+        ? propietarios.map(esc).join(', ') + (anterior ? '<div style="font-size:0.7rem;color:#999">según un contrato anterior</div>' : '')
+        : '<span style="color:#aaa">—</span>';
       return '<tr style="border-bottom:1px solid #eee">' +
-        '<td style="padding:7px 10px;font-weight:600">' + formatDireccion(inm, true) + '</td>' +
-        '<td style="padding:7px 10px">' + (inm.localidad||'—') + '</td>' +
-        '<td style="padding:7px 10px">' + (inm.tipo||'—') + '</td>' +
-        '<td style="padding:7px 10px;color:#888;font-size:0.82rem">' + (inm.descripcion||'—') + '</td>' +
-        '<td style="padding:7px 10px;max-width:280px">' + tagsHtml + '</td>' +
-        '<td style="padding:7px 10px;white-space:nowrap">' + botonPublicacion(inm.id) + '<button class="btn btn-secondary" style="font-size:0.75rem;padding:4px 10px" onclick="abrirEditarInmueble(' + inm.id + ')">✏ Editar</button></td>' +
+        '<td style="padding:7px 10px;font-weight:600">' + esc(direccion) + '</td>' +
+        '<td style="padding:7px 10px">' + esc(inm.localidad||'—') + '</td>' +
+        '<td style="padding:7px 10px">' + esc(inm.tipo||'—') + '</td>' +
+        '<td style="padding:7px 10px;font-size:0.86rem">' + duenos + '</td>' +
+        '<td style="padding:7px 10px;color:#888;font-size:0.82rem">' + esc(inm.descripcion||'—') + '</td>' +
+        '<td style="padding:7px 10px;max-width:220px">' + tagsHtml + '</td>' +
+        '<td style="padding:7px 10px">' + chipsPublicacion(inm.id, pubs) + '</td>' +
+        '<td style="padding:7px 10px"><div style="display:flex;gap:4px;justify-content:flex-end">' + botonPublicacion(inm.id) + '<button class="btn btn-secondary" style="font-size:0.75rem;padding:4px 10px;white-space:nowrap" onclick="abrirEditarInmueble(' + inm.id + ')">✏ Editar</button></div></td>' +
         '</tr>';
     }).join('') +
     '</tbody></table></div>';
