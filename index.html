@@ -1101,7 +1101,7 @@
   <!-- INMUEBLES -->
   <div id="panel-inmuebles" class="tab-content" style="display:none">
     <div class="toolbar">
-      <input type="text" id="inmuebles-search" placeholder="Buscar por calle, localidad, propietario..." style="width:300px;padding:8px 10px;border:1.5px solid var(--border);border-radius:8px;font-family:inherit;background:white" oninput="filtrarInmuebles()">
+      <input type="text" id="inmuebles-search" placeholder="Buscar por calle, propietario o código (V-3)..." style="width:300px;padding:8px 10px;border:1.5px solid var(--border);border-radius:8px;font-family:inherit;background:white" oninput="filtrarInmuebles()">
       <select id="inmuebles-propietario" style="padding:8px 10px;border:1.5px solid var(--border);border-radius:8px;font-family:inherit;background:white;max-width:240px" onchange="filtrarInmuebles()"><option value="">Todos los propietarios</option></select>
       <select id="inmuebles-web" style="padding:8px 10px;border:1.5px solid var(--border);border-radius:8px;font-family:inherit;background:white" onchange="filtrarInmuebles()">
         <option value="">Web: todos</option>
@@ -19151,7 +19151,7 @@ async function abrirPublicacion(inmuebleId, operacion) {
   const tipos = ['Casa/Habitación','Departamento','Local Comercial','Galpón/Depósito','Cochera/Garaje','Granja/Quinta','Consultorio','Terreno','Campo','Otro'];
 
   document.getElementById('modal-title').textContent = 'Publicar en la web';
-  document.getElementById('modal-subtitle').textContent = formatDireccion(inm);
+  document.getElementById('modal-subtitle').textContent = formatDireccion(inm) + (pub ? ' · Código ' + codigoPublicacion(pub) : '');
   document.getElementById('modal-overlay').dataset.contratoId = '';
   document.getElementById('modal-body').innerHTML =
     fila(lista('operacion', 'Operación', [['venta', 'En venta'], ['alquiler', 'En alquiler']], op, `onchange="abrirPublicacion(${inmuebleId}, this.value)"`) +
@@ -19504,6 +19504,9 @@ function propietariosDeInmueble(inmuebleId) {
   return { nombres, anterior };
 }
 
+// El mismo código que muestra la web y que llega en los mensajes de WhatsApp
+function codigoPublicacion(p) { return (p.operacion === 'venta' ? 'V-' : 'A-') + p.id; }
+
 function pasaFiltroWeb(pubs, filtro) {
   const visibles = pubs.filter(p => p.publicado);
   if (filtro === 'visibles') return visibles.length > 0;
@@ -19517,8 +19520,12 @@ function pasaFiltroWeb(pubs, filtro) {
 function filtrarYOrdenarInmuebles(filas, filtros, orden) {
   const limpiar = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const q = limpiar(filtros.q).trim();
+  // Si se escribe un código (V-3, a12) se busca justo ese
+  const codigo = /^([va])[-\s]*(\d+)$/.exec(q);
+  const coincide = f => codigo ? f.pubs.some(p => codigoPublicacion(p).toLowerCase() === codigo[1] + '-' + codigo[2])
+    : limpiar([f.direccion, f.inm.localidad, f.inm.numero, ...f.propietarios].join(' ')).includes(q);
   const lista = filas.filter(f =>
-    (!q || limpiar([f.direccion, f.inm.localidad, f.inm.numero, ...f.propietarios].join(' ')).includes(q)) &&
+    (!q || coincide(f)) &&
     (!filtros.propietario || f.propietarios.includes(filtros.propietario)) &&
     pasaFiltroWeb(f.pubs, filtros.web));
   if (!orden.campo) return lista;
@@ -19548,7 +19555,7 @@ function chipsPublicacion(inmuebleId, pubs) {
     const estado = p.estado && p.estado !== 'disponible' ? ' · ' + p.estado.charAt(0).toUpperCase() + p.estado.slice(1) : '';
     const color = !p.publicado ? 'background:#f1f1f1;color:#777;border:1px dashed #bbb'
       : p.operacion === 'venta' ? 'background:#1a2a6c;color:white;border:1px solid #1a2a6c' : 'background:#2d7a4f;color:white;border:1px solid #2d7a4f';
-    return `<span onclick="abrirPublicacion(${inmuebleId}, '${p.operacion}')" title="${p.publicado ? 'Visible en la web' : 'Cargada, pero no se ve en la web'}" style="display:inline-block;${color};padding:2px 9px;border-radius:10px;font-size:0.72rem;font-weight:600;cursor:pointer;margin:1px;white-space:nowrap">${nombre}${p.publicado ? '' : ' (oculta)'}${estado}</span>` + (p.publicado ? `<button type="button" title="Compartir en redes" onclick="compartirPublicacion(${p.id})" style="border:0;background:none;cursor:pointer;font-size:0.95rem;padding:0 3px">📣</button>` : '');
+    return `<span onclick="abrirPublicacion(${inmuebleId}, '${p.operacion}')" title="${p.publicado ? 'Visible en la web' : 'Cargada, pero no se ve en la web'}" style="display:inline-block;${color};padding:2px 9px;border-radius:10px;font-size:0.72rem;font-weight:600;cursor:pointer;margin:1px;white-space:nowrap">${nombre} ${codigoPublicacion(p)}${p.publicado ? '' : ' (oculta)'}${estado}</span>` + (p.publicado ? `<button type="button" title="Compartir en redes" onclick="compartirPublicacion(${p.id})" style="border:0;background:none;cursor:pointer;font-size:0.95rem;padding:0 3px">📣</button>` : '');
   }).join(' ');
 }
 

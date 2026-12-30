@@ -14,7 +14,7 @@ const contratos = [
 ];
 const cp = (contrato_id, persona_id) => ({ contrato_id, persona_id, rol: 'propietario' });
 
-const f = cargar('index.html', ['propietariosDeInmueble', 'pasaFiltroWeb', 'filtrarYOrdenarInmuebles'], {
+const f = cargar('index.html', ['propietariosDeInmueble', 'codigoPublicacion', 'pasaFiltroWeb', 'filtrarYOrdenarInmuebles'], {
   DB: { contratos }, DB_PERSONAS: personas, DB_CONTRATO_PERSONAS: [cp(10, 1), cp(10, 2), cp(11, 3), cp(12, 3), cp(13, 2)],
   getEstado: c => c.estado, formatNombrePersona: p => p.n
 });
@@ -41,6 +41,15 @@ test('filtra por texto (sin importar acentos), propietario y estado en la web', 
   assert.deepEqual(ver({ web: 'venta' }), []);           // la venta está oculta
   assert.deepEqual(ver({ web: 'ocultas' }), ['Calle 9']);
   assert.deepEqual(ver({ web: 'sin' }), ['Belgrano 1']);
+});
+
+test('un código trae justo esa publicación', () => {
+  const con = (direccion, operacion, id) => fila(direccion, [], [{ operacion, id, publicado: true }]);
+  const lista = [con('Uno', 'venta', 3), con('Dos', 'venta', 30), con('Tres', 'alquiler', 3)];
+  const buscar = q => f.filtrarYOrdenarInmuebles(lista, { q }, { campo: '', asc: true }).map(x => x.direccion);
+  for (const q of ['V-3', 'v3', ' v 3 ']) assert.deepEqual(buscar(q), ['Uno'], q);
+  assert.deepEqual(buscar('A-3'), ['Tres']);
+  assert.deepEqual(buscar('V-99'), []);
 });
 
 test('ordena con números en su lugar y deja los vacíos al final en los dos sentidos', () => {
